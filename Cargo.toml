@@ -1,0 +1,9 @@
+[package]
+name = "dmux"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+libc = "0.2.191"
+vt100 = "0.18.1"
