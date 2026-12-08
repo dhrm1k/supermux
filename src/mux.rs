@@ -1,6 +1,7 @@
 use crate::{
     activity::{Activity, State},
     chrome::{self, TabStrip},
+    keys::{Direction, Mode},
     layout::{Axis, Layout, Node, PaneId, Rect},
     mouse::{Decoder, Event},
     terminal::{self, INPUT},
@@ -25,7 +26,9 @@ pub fn run() -> io::Result<ExitStatus> {
         active: 0,
         next_id: 0,
         settings,
-        prefixed: false,
+        mode: Mode::Normal,
+        rename: String::new(),
+        pasting: false,
         notice: None,
     };
     mux.new_tab(area)?;
@@ -38,6 +41,17 @@ pub fn run() -> io::Result<ExitStatus> {
 struct Tab {
     root: Node,
     focus: PaneId,
+    fullscreen: bool,
+    name: Option<String>,
+}
+
+impl Tab {
+    fn arrange(&self, area: Rect) -> Layout {
+        if self.fullscreen {
+            return Node::Pane(self.focus).arrange(area, self.focus);
+        }
+        self.root.arrange(area, self.focus)
+    }
 }
 
 struct Mux {
@@ -46,7 +60,9 @@ struct Mux {
     active: usize,
     next_id: PaneId,
     settings: libc::termios,
-    prefixed: bool,
+    mode: Mode,
+    rename: String,
+    pasting: bool,
     notice: Option<String>,
 }
 
@@ -75,12 +91,14 @@ impl Mux {
         self.tabs.push(Tab {
             root: Node::Pane(id),
             focus: id,
+            fullscreen: false,
+            name: None,
         });
         self.active = self.tabs.len() - 1;
         Ok(())
     }
 
-    fn split(&mut self, area: Rect, axis: Axis) -> io::Result<()> {
+    fn split(&mut self, area: Rect, axis: Option<Axis>) -> io::Result<()> {
         let tab = &self.tabs[self.active];
         let layout = tab.root.arrange(area, tab.focus);
         let focused = layout
@@ -89,6 +107,13 @@ impl Mux {
             .find(|(id, _)| *id == tab.focus)
             .unwrap()
             .1;
+        let axis = axis.unwrap_or({
+            if focused.cols >= 3 && (focused.rows < 3 || focused.cols / 2 >= focused.rows) {
+                Axis::Columns
+            } else {
+                Axis::Rows
+            }
+        });
         if layout.panes.len() == 1 && matches!(tab.root, Node::Split(..))
             || matches!(axis, Axis::Columns) && focused.cols < 3
             || matches!(axis, Axis::Rows) && focused.rows < 3
@@ -109,6 +134,7 @@ impl Mux {
         let tab = &mut self.tabs[self.active];
         tab.root.split(tab.focus, id, axis);
         tab.focus = id;
+        tab.fullscreen = false;
         Ok(())
     }
 
@@ -128,45 +154,172 @@ impl Mux {
             let mut ids = Vec::new();
             root.ids(&mut ids);
             let focus = if tab.focus == id { ids[0] } else { tab.focus };
-            self.tabs.insert(index, Tab { root, focus });
+            self.tabs.insert(index, Tab { root, focus, ..tab });
         } else if index < self.active || self.active == self.tabs.len() && self.active != 0 {
             self.active -= 1;
         }
     }
 
-    fn key(&mut self, byte: u8, area: Rect) -> bool {
-        let prefixed = self.prefixed;
-        self.prefixed = byte == PREFIX && !prefixed;
-        if !prefixed && !self.prefixed || prefixed && byte == PREFIX {
-            let id = self.tabs[self.active].focus;
-            self.panes.get_mut(&id).unwrap().pending.push(byte);
+    fn send(&mut self, bytes: &[u8]) {
+        let id = self.tabs[self.active].focus;
+        self.panes
+            .get_mut(&id)
+            .unwrap()
+            .pending
+            .extend_from_slice(bytes);
+    }
+
+    fn key(&mut self, bytes: &[u8], area: Rect) -> bool {
+        if bytes == b"\x1b[200~" || bytes == b"\x1b[201~" || self.pasting {
+            if bytes == b"\x1b[200~" {
+                self.pasting = true;
+            } else if bytes == b"\x1b[201~" {
+                self.pasting = false;
+            }
+            if matches!(self.mode, Mode::Normal | Mode::Locked) {
+                self.send(bytes);
+            }
             return false;
         }
-        self.notice = None;
-        if !prefixed {
+        if bytes == b"\x07" {
+            self.mode = if self.mode == Mode::Locked {
+                Mode::Normal
+            } else {
+                Mode::Locked
+            };
+            return true;
+        }
+        if self.mode == Mode::Locked {
+            self.send(bytes);
+            return false;
+        }
+        if self.mode == Mode::RenameTab {
+            match bytes {
+                b"\r" | b"\n" => {
+                    let name = self.rename.trim();
+                    self.tabs[self.active].name = (!name.is_empty()).then(|| name.to_owned());
+                    self.mode = Mode::Normal;
+                }
+                b"\x1b" => self.mode = Mode::Tab,
+                b"\x03" => self.mode = Mode::Normal,
+                [8 | 127] => {
+                    self.rename.pop();
+                }
+                [byte @ b' '..=b'~'] if self.rename.len() < 48 => {
+                    self.rename.push(char::from(*byte))
+                }
+                _ => {}
+            }
             return true;
         }
 
-        let result = match byte {
-            b'c' => self.new_tab(area),
-            b'%' => self.split(area, Axis::Columns),
-            b'"' => self.split(area, Axis::Rows),
-            b'n' => {
-                self.active = (self.active + 1) % self.tabs.len();
+        let next = match bytes {
+            b"\x10" => Some(Mode::Pane),
+            b"\x14" => Some(Mode::Tab),
+            [PREFIX] if self.mode != Mode::Prefix => Some(Mode::Prefix),
+            _ => None,
+        };
+        if let Some(next) = next {
+            self.mode = if next == self.mode {
+                Mode::Normal
+            } else {
+                next
+            };
+            self.notice = None;
+            return true;
+        }
+
+        if self.mode == Mode::Prefix && bytes == [PREFIX] {
+            self.mode = Mode::Normal;
+            self.send(bytes);
+            return true;
+        }
+
+        self.notice = None;
+        if bytes == b"\x1bn" {
+            let result = self.split(area, None);
+            self.show_error(result);
+            return true;
+        }
+        let alt_direction = match bytes {
+            [27, letter @ (b'h' | b'j' | b'k' | b'l')] => Direction::parse(&[*letter]),
+            [27, b'[', b'1', b';', b'3', _] => Direction::parse(bytes),
+            _ => None,
+        };
+        if let Some(direction) = alt_direction {
+            if !self.focus_direction(area, direction)
+                && matches!(direction, Direction::Left | Direction::Right)
+            {
+                self.switch_tab(direction.previous());
+            }
+            return true;
+        }
+        if self.mode == Mode::Normal {
+            self.send(bytes);
+            return false;
+        }
+        if matches!(bytes, b"\x1b" | b"\r" | b"\n") {
+            self.mode = Mode::Normal;
+            return true;
+        }
+
+        if let Some(direction) = Direction::parse(bytes) {
+            match self.mode {
+                Mode::Pane => {
+                    self.focus_direction(area, direction);
+                    return true;
+                }
+                Mode::Tab => {
+                    self.switch_tab(direction.previous());
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        let result = match (self.mode, bytes) {
+            (Mode::Pane, b"p") => {
+                self.cycle_focus();
+                return true;
+            }
+            (Mode::Pane, b"n") => self.split(area, None),
+            (Mode::Pane, b"r") | (Mode::Prefix, b"%") => self.split(area, Some(Axis::Columns)),
+            (Mode::Pane, b"d") | (Mode::Prefix, b"\"") => self.split(area, Some(Axis::Rows)),
+            (Mode::Pane, b"f") | (Mode::Prefix, b"z") => {
+                let tab = &mut self.tabs[self.active];
+                tab.fullscreen = !tab.fullscreen;
                 Ok(())
             }
-            b'p' => {
-                self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+            (Mode::Tab, b"r") | (Mode::Prefix, b",") => {
+                self.rename.clear();
+                self.mode = Mode::RenameTab;
+                return true;
+            }
+            (Mode::Tab, b"x") => {
+                let mut ids = Vec::new();
+                self.tabs[self.active].root.ids(&mut ids);
+                for id in ids {
+                    self.close(id);
+                }
                 Ok(())
             }
-            key @ b'1'..=b'9' => {
+            (Mode::Tab, b"n") | (Mode::Prefix, b"c") => self.new_tab(area),
+            (Mode::Prefix, b"n") => {
+                self.switch_tab(false);
+                Ok(())
+            }
+            (Mode::Prefix, b"p") => {
+                self.switch_tab(true);
+                Ok(())
+            }
+            (Mode::Tab | Mode::Prefix, [key @ b'1'..=b'9']) => {
                 let index = usize::from(key - b'1');
                 if index < self.tabs.len() {
                     self.active = index;
                 }
                 Ok(())
             }
-            b'a' => {
+            (Mode::Prefix, b"a") => {
                 let mut target = None;
                 for offset in 1..=self.tabs.len() {
                     let index = (self.active + offset) % self.tabs.len();
@@ -189,25 +342,51 @@ impl Mux {
                 }
                 Ok(())
             }
-            b'o' => {
-                let tab = &mut self.tabs[self.active];
-                let mut ids = Vec::new();
-                tab.root.ids(&mut ids);
-                let index = ids.iter().position(|id| *id == tab.focus).unwrap();
-                tab.focus = ids[(index + 1) % ids.len()];
+            (Mode::Prefix, b"o") => {
+                self.cycle_focus();
                 Ok(())
             }
-            b'x' => {
+            (Mode::Pane | Mode::Prefix, b"x") => {
                 self.close(self.tabs[self.active].focus);
                 Ok(())
             }
-            27 => Ok(()),
-            _ => Err(io::Error::other("Unknown shortcut")),
+            _ => return false,
         };
+        self.mode = Mode::Normal;
+        self.show_error(result);
+        true
+    }
+
+    fn show_error(&mut self, result: io::Result<()>) {
         if let Err(error) = result {
             self.notice = Some(error.to_string());
         }
-        true
+    }
+
+    fn switch_tab(&mut self, previous: bool) {
+        let count = self.tabs.len();
+        self.active = (self.active + if previous { count - 1 } else { 1 }) % count;
+    }
+
+    fn focus_direction(&mut self, area: Rect, direction: Direction) -> bool {
+        let tab = &mut self.tabs[self.active];
+        if let Some(id) = tab
+            .root
+            .arrange(area, tab.focus)
+            .neighbor(tab.focus, direction)
+        {
+            tab.focus = id;
+            return true;
+        }
+        false
+    }
+
+    fn cycle_focus(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        let mut ids = Vec::new();
+        tab.root.ids(&mut ids);
+        let index = ids.iter().position(|id| *id == tab.focus).unwrap();
+        tab.focus = ids[(index + 1) % ids.len()];
     }
 
     fn event_loop(
@@ -230,7 +409,7 @@ impl Mux {
             }
             if dirty {
                 let tab = &self.tabs[self.active];
-                let layout = tab.root.arrange(area, tab.focus);
+                let layout = tab.arrange(area);
                 for (id, rect) in &layout.panes {
                     self.panes.get_mut(id).unwrap().resize(*rect)?;
                 }
@@ -289,9 +468,7 @@ impl Mux {
             }
 
             if let Some(bytes) = mouse.expired() {
-                for byte in bytes {
-                    dirty |= self.key(byte, area);
-                }
+                dirty |= self.key(&bytes, area);
             }
             if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
                 let count = unsafe { libc::read(INPUT, buffer.as_mut_ptr().cast(), buffer.len()) };
@@ -308,15 +485,8 @@ impl Mux {
                 }
                 for &byte in &buffer[..count as usize] {
                     match mouse.push(byte) {
-                        Event::Key(byte) => dirty |= self.key(byte, area),
-                        Event::Bytes(bytes) => {
-                            for byte in bytes {
-                                dirty |= self.key(byte, area);
-                                if self.tabs.is_empty() {
-                                    break;
-                                }
-                            }
-                        }
+                        Event::Key(byte) => dirty |= self.key(&[byte], area),
+                        Event::Bytes(bytes) => dirty |= self.key(&bytes, area),
                         Event::Click { row, col } => {
                             dirty |= self.click(area, row, col);
                         }
@@ -333,18 +503,21 @@ impl Mux {
     }
 
     fn click(&mut self, area: Rect, row: u16, col: u16) -> bool {
+        if matches!(self.mode, Mode::Locked | Mode::RenameTab) || self.pasting {
+            return false;
+        }
         if area.row != 0 && row == 0 {
             if let Some(tab) =
                 TabStrip::new(area.cols.into(), self.tabs.len(), self.active).tab_at(col.into())
             {
                 self.active = tab;
-                self.prefixed = false;
+                self.mode = Mode::Normal;
                 self.notice = None;
                 return true;
             }
         } else {
             let tab = &mut self.tabs[self.active];
-            let layout = tab.root.arrange(area, tab.focus);
+            let layout = tab.arrange(area);
             if let Some((id, _)) = layout.panes.iter().find(|(_, rect)| {
                 (rect.row..rect.row + rect.rows).contains(&row)
                     && (rect.col..rect.col + rect.cols).contains(&col)
@@ -399,7 +572,7 @@ impl Mux {
                 area.cols.into(),
                 self.tabs.len(),
                 self.active,
-                |index| self.tab_status(index),
+                |index| (self.tabs[index].name.as_deref(), self.tab_status(index)),
             )?;
         }
 
@@ -420,12 +593,17 @@ impl Mux {
                     )
                 });
             position(&mut frame, bottom, 0)?;
+            let detail = if self.mode == Mode::RenameTab {
+                format!("Tab name: {}_", self.rename)
+            } else {
+                detail
+            };
             chrome::detail(&mut frame, area.cols.into(), activity.state(), &detail)?;
             bottom += 1;
         }
         if footer > 0 {
             position(&mut frame, bottom, 0)?;
-            chrome::shortcuts(&mut frame, area.cols.into(), self.prefixed)?;
+            chrome::shortcuts(&mut frame, area.cols.into(), self.mode)?;
         }
 
         let screen = self.panes[&tab.focus].parser.screen();

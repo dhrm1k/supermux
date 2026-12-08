@@ -1,5 +1,6 @@
 mod activity;
 mod chrome;
+mod keys;
 mod layout;
 mod mouse;
 mod mux;
@@ -27,7 +28,7 @@ fn run() -> io::Result<u8> {
     let command = match args.next().as_deref() {
         Some(arg) if arg == "--help" || arg == "-h" => {
             println!(
-                "Usage: dmux [-- COMMAND [ARG...]]\n\nRun a multiplexer, or run a standalone PTY command with --.\n\nIn dmux, press Ctrl-B then:\n  c   new tab\n  n/p next/previous tab\n  1-9 select tab by number\n  %   split side by side\n  \"   split top and bottom\n  o   focus next pane\n  x   close focused pane\n  a   jump to reported program activity\n  Ctrl-B   send Ctrl-B to the pane"
+                "Usage: dmux [-- COMMAND [ARG...]]\n\nRun a multiplexer, or run a standalone PTY command with --.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity."
             );
             return Ok(0);
         }

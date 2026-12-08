@@ -1,3 +1,5 @@
+use crate::keys::Direction;
+
 pub type PaneId = usize;
 
 #[derive(Clone, Copy)]
@@ -130,5 +132,49 @@ impl Node {
                 first.place(a, layout) && second.place(b, layout)
             }
         }
+    }
+}
+
+impl Layout {
+    pub fn neighbor(&self, focused: PaneId, direction: Direction) -> Option<PaneId> {
+        let (_, origin) = self.panes.iter().find(|(id, _)| *id == focused)?;
+        self.panes
+            .iter()
+            .filter_map(|(id, candidate)| {
+                let (distance, start, end, other_start, other_end) = match direction {
+                    Direction::Left => (
+                        origin.col.checked_sub(candidate.col + candidate.cols),
+                        origin.row,
+                        origin.row + origin.rows,
+                        candidate.row,
+                        candidate.row + candidate.rows,
+                    ),
+                    Direction::Right => (
+                        candidate.col.checked_sub(origin.col + origin.cols),
+                        origin.row,
+                        origin.row + origin.rows,
+                        candidate.row,
+                        candidate.row + candidate.rows,
+                    ),
+                    Direction::Up => (
+                        origin.row.checked_sub(candidate.row + candidate.rows),
+                        origin.col,
+                        origin.col + origin.cols,
+                        candidate.col,
+                        candidate.col + candidate.cols,
+                    ),
+                    Direction::Down => (
+                        candidate.row.checked_sub(origin.row + origin.rows),
+                        origin.col,
+                        origin.col + origin.cols,
+                        candidate.col,
+                        candidate.col + candidate.cols,
+                    ),
+                };
+                let overlap = end.min(other_end).saturating_sub(start.max(other_start));
+                (overlap != 0).then_some((distance?, std::cmp::Reverse(overlap), *id))
+            })
+            .min()
+            .map(|(_, _, id)| id)
     }
 }

@@ -1,4 +1,4 @@
-use crate::activity::State;
+use crate::{activity::State, keys::Mode};
 use std::{
     io::{self, Write},
     ops::Range,
@@ -48,22 +48,29 @@ impl TabStrip {
         (index < self.end).then_some(index)
     }
 
-    pub fn draw(
+    pub fn draw<'a>(
         &self,
         output: &mut impl Write,
         width: usize,
         count: usize,
         active: usize,
-        state: impl Fn(usize) -> Option<State>,
+        label_for: impl Fn(usize) -> (Option<&'a str>, Option<State>),
     ) -> io::Result<()> {
         write!(output, "{BAR}")?;
         if self.lead != 0 {
             write!(output, "\x1b[1;38;5;117m dmux ")?;
         }
         for index in self.tabs() {
-            let status = state(index);
+            let (name, status) = label_for(index);
             let marker = if index == active { '>' } else { ' ' };
-            let label = if self.chip >= 16 {
+            let inner = self.chip.saturating_sub(1).max(1);
+            let label = if let Some(name) = name.filter(|_| self.chip >= 16) {
+                let number = index + 1;
+                let badge = status.map(State::badge).unwrap_or(' ');
+                let prefix = format!("{marker}{number} ");
+                let length = inner.saturating_sub(prefix.len() + 2).min(name.len());
+                format!("{prefix}{} {badge}", &name[..length])
+            } else if self.chip >= 16 {
                 format!(
                     "{marker}Tab {} {}",
                     index + 1,
@@ -81,7 +88,6 @@ impl TabStrip {
             if let Some(status) = status.filter(|_| index != active) {
                 write!(output, "\x1b[38;5;{}m", status.color())?;
             }
-            let inner = self.chip.saturating_sub(1).max(1);
             write!(output, "{:<inner$}", &label[..label.len().min(inner)])?;
             if self.chip > inner {
                 write!(output, "{BAR} ")?;
@@ -101,50 +107,28 @@ impl TabStrip {
     }
 }
 
-pub fn shortcuts(output: &mut impl Write, width: usize, prefix: bool) -> io::Result<()> {
-    let mode = if prefix { "KEY" } else { "Ctrl-B" };
-    let keys = if width >= 83 {
-        [
-            ("c", "New tab"),
-            ("n/p", "Switch"),
-            ("%", "Split right"),
-            ("\"", "Split down"),
-            ("o", "Focus"),
-            ("x", "Close"),
-            ("a", "Activity"),
-        ]
-    } else {
-        [
-            ("c", "Tab"),
-            ("n/p", "Tabs"),
-            ("%", "Right"),
-            ("\"", "Down"),
-            ("o", "Focus"),
-            ("x", "Close"),
-            ("a", "Activity"),
-        ]
-    };
-    if width < 63 {
-        let label = format!(" {mode}  c n/p % \" o x a");
-        let style = if prefix { FOCUS } else { BAR };
-        return write!(
-            output,
-            "{style}{:<width$}\x1b[0m",
-            &label[..label.len().min(width)]
-        );
-    }
-    let mut remaining = width;
-    let style = if prefix { FOCUS } else { BAR };
-    let badge = format!(" {mode} ");
-    let count = remaining.min(badge.len());
+pub fn shortcuts(output: &mut impl Write, width: usize, mode: Mode) -> io::Result<()> {
+    let style = if mode == Mode::Normal { BAR } else { FOCUS };
+    let badge = format!(" {} ", mode.label());
+    let count = width.min(badge.len());
     write!(output, "{style}{}{BAR}", &badge[..count])?;
-    remaining -= count;
+    let mut remaining = width - count;
+    let keys = mode.shortcuts();
+    let labels_fit = keys
+        .iter()
+        .map(|(key, label)| key.len() + label.len() + 2)
+        .sum::<usize>()
+        <= remaining;
     for (key, label) in keys {
-        let count = key.len() + label.len() + 2;
+        let label = if labels_fit { *label } else { "" };
+        let count = key.len() + label.len() + if labels_fit { 2 } else { 1 };
         if count > remaining {
             break;
         }
-        write!(output, " \x1b[1;38;5;117m{key}{BAR} {label}")?;
+        write!(output, " \x1b[1;38;5;117m{key}{BAR}")?;
+        if labels_fit {
+            write!(output, " {label}")?;
+        }
         remaining -= count;
     }
     write!(output, "{:remaining$}\x1b[0m", "")

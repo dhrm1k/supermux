@@ -25,7 +25,7 @@ impl Decoder {
         }
         self.started.get_or_insert_with(Instant::now);
         self.bytes.push(byte);
-        if SGR_PREFIX.starts_with(&self.bytes) {
+        if SGR_PREFIX.starts_with(&self.bytes) || self.bytes == b"\x1bO" {
             return Event::Pending;
         }
         if self.bytes.starts_with(SGR_PREFIX) && self.bytes.len() <= 32 {
@@ -54,6 +54,12 @@ impl Decoder {
             if byte.is_ascii_digit() || byte == b';' {
                 return Event::Pending;
             }
+        }
+        if self.bytes.starts_with(b"\x1b[")
+            && self.bytes.len() <= 32
+            && (0x20..=0x3f).contains(&byte)
+        {
+            return Event::Pending;
         }
         Event::Bytes(self.take())
     }
