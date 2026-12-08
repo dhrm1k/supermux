@@ -6,6 +6,7 @@ pub enum Mode {
     Tab,
     RenameTab,
     Prefix,
+    Theme,
 }
 
 impl Mode {
@@ -17,6 +18,7 @@ impl Mode {
             Self::Tab => "Tab",
             Self::RenameTab => "Rename",
             Self::Prefix => "Ctrl-B",
+            Self::Theme => "Theme",
         }
     }
 
@@ -27,8 +29,9 @@ impl Mode {
                 ("Ctrl-t", "Tabs"),
                 ("Ctrl-g", "Lock"),
                 ("Alt-n", "Split"),
-                ("Ctrl-b", "Prefix"),
+                ("Ctrl-o", "Theme"),
             ],
+            Self::Theme => &[("Up/Down", "Preview"), ("Enter", "Save"), ("Esc", "Cancel")],
             Self::Locked => &[("Ctrl-g", "Unlock")],
             Self::Pane => &[
                 ("n", "Split"),

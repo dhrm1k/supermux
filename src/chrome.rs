@@ -1,12 +1,12 @@
-use crate::{activity::State, keys::Mode};
+use crate::{
+    activity::State,
+    keys::Mode,
+    theme::{self, Theme},
+};
 use std::{
     io::{self, Write},
     ops::Range,
 };
-
-const BAR: &str = "\x1b[0;48;5;235;38;5;253m";
-const FOCUS: &str = "\x1b[0;1;48;5;45;38;5;16m";
-const TAB: &str = "\x1b[0;48;5;239;38;5;255m";
 
 pub struct TabStrip {
     start: usize,
@@ -54,11 +54,13 @@ impl TabStrip {
         width: usize,
         count: usize,
         active: usize,
+        theme: &Theme,
         label_for: impl Fn(usize) -> (Option<&'a str>, Option<State>),
     ) -> io::Result<()> {
-        write!(output, "{BAR}")?;
+        theme::style(output, theme.foreground, theme.bar, false)?;
         if self.lead != 0 {
-            write!(output, "\x1b[1;38;5;117m dmux ")?;
+            theme::style(output, theme.accent, theme.bar, true)?;
+            output.write_all(b" dmux ")?;
         }
         for index in self.tabs() {
             let (name, status) = label_for(index);
@@ -83,14 +85,20 @@ impl TabStrip {
                     status.map(State::badge).unwrap_or(' ')
                 )
             };
-            let style = if index == active { FOCUS } else { TAB };
-            write!(output, "{style}")?;
-            if let Some(status) = status.filter(|_| index != active) {
-                write!(output, "\x1b[38;5;{}m", status.color())?;
+            if index == active {
+                theme::style(output, theme.accent_text, theme.accent, true)?;
+            } else {
+                theme::style(
+                    output,
+                    status.map_or(theme.foreground, |state| theme.status(state)),
+                    theme.tab,
+                    false,
+                )?;
             }
             write!(output, "{:<inner$}", &label[..label.len().min(inner)])?;
             if self.chip > inner {
-                write!(output, "{BAR} ")?;
+                theme::style(output, theme.foreground, theme.bar, false)?;
+                output.write_all(b" ")?;
             }
         }
         let used = self.lead + self.tabs().len() * self.chip;
@@ -101,17 +109,28 @@ impl TabStrip {
             String::new()
         };
         if counter.len() <= available {
-            write!(output, "{BAR}{counter:>available$}")?;
+            theme::style(output, theme.foreground, theme.bar, false)?;
+            write!(output, "{counter:>available$}")?;
         }
         output.write_all(b"\x1b[0m")
     }
 }
 
-pub fn shortcuts(output: &mut impl Write, width: usize, mode: Mode) -> io::Result<()> {
-    let style = if mode == Mode::Normal { BAR } else { FOCUS };
+pub fn shortcuts(
+    output: &mut impl Write,
+    width: usize,
+    mode: Mode,
+    theme: &Theme,
+) -> io::Result<()> {
     let badge = format!(" {} ", mode.label());
     let count = width.min(badge.len());
-    write!(output, "{style}{}{BAR}", &badge[..count])?;
+    if mode == Mode::Normal {
+        theme::style(output, theme.foreground, theme.bar, false)?;
+    } else {
+        theme::style(output, theme.accent_text, theme.accent, true)?;
+    }
+    output.write_all(&badge.as_bytes()[..count])?;
+    theme::style(output, theme.foreground, theme.bar, false)?;
     let mut remaining = width - count;
     let keys = mode.shortcuts();
     let labels_fit = keys
@@ -125,7 +144,9 @@ pub fn shortcuts(output: &mut impl Write, width: usize, mode: Mode) -> io::Resul
         if count > remaining {
             break;
         }
-        write!(output, " \x1b[1;38;5;117m{key}{BAR}")?;
+        theme::style(output, theme.accent, theme.bar, true)?;
+        write!(output, " {key}")?;
+        theme::style(output, theme.foreground, theme.bar, false)?;
         if labels_fit {
             write!(output, " {label}")?;
         }
@@ -139,6 +160,7 @@ pub fn detail(
     width: usize,
     state: Option<State>,
     text: &str,
+    theme: &Theme,
 ) -> io::Result<()> {
     let text = text
         .chars()
@@ -152,9 +174,11 @@ pub fn detail(
         .take(width.saturating_sub(1))
         .collect::<String>();
     let label = format!(" {text}");
-    write!(
+    theme::style(
         output,
-        "{BAR}\x1b[38;5;{}m{label:<width$}\x1b[0m",
-        state.map(State::color).unwrap_or(250)
-    )
+        state.map_or(theme.muted, |state| theme.status(state)),
+        theme.bar,
+        false,
+    )?;
+    write!(output, "{label:<width$}\x1b[0m")
 }

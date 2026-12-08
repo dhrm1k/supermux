@@ -5,6 +5,7 @@ use crate::{
     layout::{Axis, Layout, Node, PaneId, Rect},
     mouse::{Decoder, Event},
     terminal::{self, INPUT},
+    theme::{self, THEMES, Theme},
 };
 use std::{
     collections::BTreeMap,
@@ -17,7 +18,7 @@ use std::{
 
 const PREFIX: u8 = 2;
 
-pub fn run() -> io::Result<ExitStatus> {
+pub fn run(theme_index: usize) -> io::Result<ExitStatus> {
     let (_raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
     let mut mux = Mux {
@@ -28,6 +29,8 @@ pub fn run() -> io::Result<ExitStatus> {
         settings,
         mode: Mode::Normal,
         rename: String::new(),
+        theme_index,
+        theme_preview: theme_index,
         pasting: false,
         notice: None,
     };
@@ -62,6 +65,8 @@ struct Mux {
     settings: libc::termios,
     mode: Mode,
     rename: String,
+    theme_index: usize,
+    theme_preview: usize,
     pasting: bool,
     notice: Option<String>,
 }
@@ -181,6 +186,31 @@ impl Mux {
             }
             return false;
         }
+        if self.mode == Mode::Theme {
+            match bytes {
+                b"\x1b" | b"\x0f" | b"\x03" => {
+                    self.mode = Mode::Normal;
+                    self.notice = None;
+                }
+                b"\r" | b"\n" => {
+                    self.theme_index = self.theme_preview;
+                    self.mode = Mode::Normal;
+                    self.notice = Some(match theme::save(self.theme_index) {
+                        Ok(()) => format!("Saved theme: {}", THEMES[self.theme_index].name),
+                        Err(error) => format!("Theme applied for this session / {error}"),
+                    });
+                }
+                _ => {
+                    if let Some(direction) = Direction::parse(bytes) {
+                        let count = THEMES.len();
+                        self.theme_preview = (self.theme_preview
+                            + if direction.previous() { count - 1 } else { 1 })
+                            % count;
+                    }
+                }
+            }
+            return true;
+        }
         if bytes == b"\x07" {
             self.mode = if self.mode == Mode::Locked {
                 Mode::Normal
@@ -216,6 +246,10 @@ impl Mux {
         let next = match bytes {
             b"\x10" => Some(Mode::Pane),
             b"\x14" => Some(Mode::Tab),
+            b"\x0f" => {
+                self.theme_preview = self.theme_index;
+                Some(Mode::Theme)
+            }
             [PREFIX] if self.mode != Mode::Prefix => Some(Mode::Prefix),
             _ => None,
         };
@@ -503,7 +537,7 @@ impl Mux {
     }
 
     fn click(&mut self, area: Rect, row: u16, col: u16) -> bool {
-        if matches!(self.mode, Mode::Locked | Mode::RenameTab) || self.pasting {
+        if matches!(self.mode, Mode::Locked | Mode::RenameTab | Mode::Theme) || self.pasting {
             return false;
         }
         if area.row != 0 && row == 0 {
@@ -544,9 +578,15 @@ impl Mux {
         footer: u16,
         layout: &Layout,
     ) -> io::Result<()> {
+        let theme = &THEMES[if self.mode == Mode::Theme {
+            self.theme_preview
+        } else {
+            self.theme_index
+        }];
         let mut frame = Vec::new();
-        frame.write_all(b"\x1b[?25l\x1b[0m\x1b[2J")?;
-        frame.write_all(b"\x1b[38;5;67m")?;
+        frame.write_all(b"\x1b[?25l")?;
+        theme::style(&mut frame, theme.divider, theme.background, false)?;
+        frame.write_all(b"\x1b[2J")?;
         for &(axis, rect) in &layout.dividers {
             match axis {
                 Axis::Columns => {
@@ -563,7 +603,7 @@ impl Mux {
         }
         frame.write_all(b"\x1b[0m")?;
         for &(id, rect) in &layout.panes {
-            draw_pane(&mut frame, self.panes[&id].parser.screen(), rect)?;
+            draw_pane(&mut frame, self.panes[&id].parser.screen(), rect, theme)?;
         }
         if area.row != 0 {
             position(&mut frame, 0, 0)?;
@@ -572,6 +612,7 @@ impl Mux {
                 area.cols.into(),
                 self.tabs.len(),
                 self.active,
+                theme,
                 |index| (self.tabs[index].name.as_deref(), self.tab_status(index)),
             )?;
         }
@@ -598,12 +639,22 @@ impl Mux {
             } else {
                 detail
             };
-            chrome::detail(&mut frame, area.cols.into(), activity.state(), &detail)?;
+            chrome::detail(
+                &mut frame,
+                area.cols.into(),
+                activity.state(),
+                &detail,
+                theme,
+            )?;
             bottom += 1;
         }
         if footer > 0 {
             position(&mut frame, bottom, 0)?;
-            chrome::shortcuts(&mut frame, area.cols.into(), self.mode)?;
+            chrome::shortcuts(&mut frame, area.cols.into(), self.mode, theme)?;
+        }
+
+        if self.mode == Mode::Theme {
+            draw_theme_picker(&mut frame, area, self.theme_preview)?;
         }
 
         let screen = self.panes[&tab.focus].parser.screen();
@@ -629,7 +680,7 @@ impl Mux {
         } else {
             b"\x1b[?2004l"
         })?;
-        if !screen.hide_cursor() {
+        if !screen.hide_cursor() && self.mode != Mode::Theme {
             frame.write_all(b"\x1b[?25h")?;
         }
         output.write_all(&frame)?;
@@ -752,8 +803,14 @@ fn position(output: &mut impl Write, row: u16, col: u16) -> io::Result<()> {
     write!(output, "\x1b[{};{}H", row + 1, col + 1)
 }
 
-fn draw_pane(output: &mut impl Write, screen: &vt100::Screen, area: Rect) -> io::Result<()> {
+fn draw_pane(
+    output: &mut impl Write,
+    screen: &vt100::Screen,
+    area: Rect,
+    theme: &Theme,
+) -> io::Result<()> {
     let mut style = Style::default();
+    style.write(output, theme)?;
     for row in 0..area.rows {
         position(output, area.row + row, area.col)?;
         for col in 0..area.cols {
@@ -765,7 +822,7 @@ fn draw_pane(output: &mut impl Write, screen: &vt100::Screen, area: Rect) -> io:
             }
             let next = Style::from_cell(cell);
             if next != style {
-                next.write(output)?;
+                next.write(output, theme)?;
                 style = next;
             }
             if cell.contents().is_empty() || cell.is_wide() && col == area.cols - 1 {
@@ -802,7 +859,7 @@ impl Style {
         }
     }
 
-    fn write(&self, output: &mut impl Write) -> io::Result<()> {
+    fn write(&self, output: &mut impl Write, theme: &Theme) -> io::Result<()> {
         output.write_all(b"\x1b[0")?;
         for (enabled, code) in [
             (self.bold, 1),
@@ -817,11 +874,66 @@ impl Style {
         }
         for (color, base) in [(self.fg, 38), (self.bg, 48)] {
             match color {
-                vt100::Color::Default => {}
+                vt100::Color::Default => theme::rgb(
+                    output,
+                    base,
+                    if base == 38 {
+                        theme.foreground
+                    } else {
+                        theme.background
+                    },
+                )?,
+                vt100::Color::Idx(index) if index < 16 => {
+                    theme::rgb(output, base, theme.ansi[usize::from(index)])?
+                }
                 vt100::Color::Idx(index) => write!(output, ";{base};5;{index}")?,
                 vt100::Color::Rgb(r, g, b) => write!(output, ";{base};2;{r};{g};{b}")?,
             }
         }
         output.write_all(b"m")
     }
+}
+
+fn draw_theme_picker(output: &mut impl Write, area: Rect, selected: usize) -> io::Result<()> {
+    let theme = &THEMES[selected];
+    let width = area.cols.min(40);
+    let col = area.col + (area.cols - width) / 2;
+    let title = usize::from(area.rows > 1);
+    let rows = (usize::from(area.rows) - title).min(THEMES.len());
+    let start = selected.saturating_sub(rows / 2).min(THEMES.len() - rows);
+    let row = area.row + (area.rows - (rows + title) as u16) / 2;
+    if title != 0 {
+        position(output, row, col)?;
+        theme::style(output, theme.accent, theme.bar, true)?;
+        let label = " Theme preview";
+        let width = usize::from(width);
+        write!(output, "{:<width$}", &label[..label.len().min(width)])?;
+    }
+
+    for (line, option) in THEMES[start..start + rows].iter().enumerate() {
+        let focused = start + line == selected;
+        position(output, row + (line + title) as u16, col)?;
+        let (fg, bg) = if focused {
+            (theme.accent_text, theme.accent)
+        } else {
+            (theme.foreground, theme.tab)
+        };
+        theme::style(output, fg, bg, focused)?;
+        let marker = if focused { '>' } else { ' ' };
+        let label = format!(" {marker} {}", option.name);
+        let width = usize::from(width);
+        if width < 24 {
+            write!(output, "{:<width$}", &label[..label.len().min(width)])?;
+            continue;
+        }
+        let label_width = width - 17;
+        write!(output, "{label:<label_width$}")?;
+        for &color in &option.ansi {
+            theme::style(output, fg, color, false)?;
+            output.write_all(b" ")?;
+        }
+        theme::style(output, fg, bg, focused)?;
+        output.write_all(b" ")?;
+    }
+    output.write_all(b"\x1b[0m")
 }

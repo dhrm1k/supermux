@@ -21,16 +21,6 @@ impl State {
         }
     }
 
-    pub fn color(self) -> u8 {
-        match self {
-            Self::Idle => 250,
-            Self::Working => 81,
-            Self::Done => 120,
-            Self::Blocked => 222,
-            Self::Error => 211,
-        }
-    }
-
     pub fn badge(self) -> char {
         match self {
             Self::Idle => '-',
