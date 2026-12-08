@@ -2,21 +2,26 @@ use crate::{
     activity::State,
     chrome::position,
     layout::Rect,
-    theme::{self, THEMES, Theme},
+    theme::{self, Theme},
 };
 use std::io::{self, Write};
 
 const SAMPLE_WIDTH: u16 = 32;
 const SAMPLE_HEIGHT: u16 = 6;
 
-pub fn draw(output: &mut impl Write, area: Rect, selected: usize) -> io::Result<()> {
-    let theme = &THEMES[selected];
+pub fn draw(
+    output: &mut impl Write,
+    area: Rect,
+    themes: &[Theme],
+    selected: usize,
+) -> io::Result<()> {
+    let theme = &themes[selected];
     let side_by_side = area.cols >= SAMPLE_WIDTH + 24 && area.rows > SAMPLE_HEIGHT;
     let stacked = !side_by_side && area.cols >= 24 && area.rows >= SAMPLE_HEIGHT + 2;
     let title = u16::from(area.rows > 1);
     let reserve = if stacked { SAMPLE_HEIGHT } else { 0 };
-    let rows = usize::from(area.rows - title - reserve).min(THEMES.len());
-    let start = selected.saturating_sub(rows / 2).min(THEMES.len() - rows);
+    let rows = usize::from(area.rows - title - reserve).min(themes.len());
+    let start = selected.saturating_sub(rows / 2).min(themes.len() - rows);
     let width = area.cols.min(if side_by_side { 70 } else { 40 });
     let height = (rows as u16).max(if side_by_side { SAMPLE_HEIGHT } else { 0 }) + title + reserve;
     let row = area.row + (area.rows - height) / 2;
@@ -32,7 +37,7 @@ pub fn draw(output: &mut impl Write, area: Rect, selected: usize) -> io::Result<
         fill(output, " Theme preview", width.into())?;
     }
 
-    for (line, option) in THEMES[start..start + rows].iter().enumerate() {
+    for (line, option) in themes[start..start + rows].iter().enumerate() {
         let focused = start + line == selected;
         position(output, row + title + line as u16, col)?;
         let (fg, bg) = if focused {

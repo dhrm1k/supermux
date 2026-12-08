@@ -6,7 +6,7 @@ use crate::{
     mouse::{Decoder, Event},
     picker,
     terminal::{self, INPUT},
-    theme::{self, THEMES, Theme},
+    theme::{self, Catalog, Theme},
 };
 use std::{
     collections::BTreeMap,
@@ -19,7 +19,7 @@ use std::{
 
 const PREFIX: u8 = 2;
 
-pub fn run(theme_index: usize) -> io::Result<ExitStatus> {
+pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
     let (_raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
     let mut mux = Mux {
@@ -30,7 +30,8 @@ pub fn run(theme_index: usize) -> io::Result<ExitStatus> {
         settings,
         mode: Mode::Normal,
         rename: String::new(),
-        theme_index,
+        theme: catalog.themes[theme_index].clone(),
+        catalog,
         theme_preview: theme_index,
         pasting: false,
         notice: None,
@@ -66,7 +67,8 @@ struct Mux {
     settings: libc::termios,
     mode: Mode,
     rename: String,
-    theme_index: usize,
+    theme: Theme,
+    catalog: Catalog,
     theme_preview: usize,
     pasting: bool,
     notice: Option<String>,
@@ -194,16 +196,16 @@ impl Mux {
                     self.notice = None;
                 }
                 b"\r" | b"\n" => {
-                    self.theme_index = self.theme_preview;
+                    self.theme = self.catalog.themes[self.theme_preview].clone();
                     self.mode = Mode::Normal;
-                    self.notice = Some(match theme::save(self.theme_index) {
-                        Ok(()) => format!("Saved theme: {}", THEMES[self.theme_index].name),
+                    self.notice = Some(match theme::save(&self.theme) {
+                        Ok(()) => format!("Saved theme: {}", self.theme.name),
                         Err(error) => format!("Theme applied for this session / {error}"),
                     });
                 }
                 _ => {
                     if let Some(direction) = Direction::parse(bytes) {
-                        let count = THEMES.len();
+                        let count = self.catalog.themes.len();
                         self.theme_preview = (self.theme_preview
                             + if direction.previous() { count - 1 } else { 1 })
                             % count;
@@ -248,7 +250,8 @@ impl Mux {
             b"\x10" => Some(Mode::Pane),
             b"\x14" => Some(Mode::Tab),
             b"\x0f" => {
-                self.theme_preview = self.theme_index;
+                self.catalog = Catalog::discover();
+                self.theme_preview = self.catalog.find(&self.theme.name).unwrap_or(0);
                 Some(Mode::Theme)
             }
             [PREFIX] if self.mode != Mode::Prefix => Some(Mode::Prefix),
@@ -579,11 +582,11 @@ impl Mux {
         footer: u16,
         layout: &Layout,
     ) -> io::Result<()> {
-        let theme = &THEMES[if self.mode == Mode::Theme {
-            self.theme_preview
+        let theme = if self.mode == Mode::Theme {
+            &self.catalog.themes[self.theme_preview]
         } else {
-            self.theme_index
-        }];
+            &self.theme
+        };
         let mut frame = Vec::new();
         frame.write_all(b"\x1b[?25l")?;
         theme::style(&mut frame, theme.divider, theme.background, false)?;
@@ -657,6 +660,11 @@ impl Mux {
             position(&mut frame, bottom, 0)?;
             let detail = if self.mode == Mode::RenameTab {
                 format!("Tab name: {}_", self.rename)
+            } else if self.mode == Mode::Theme && !self.catalog.warnings.is_empty() {
+                format!(
+                    "{} theme load warning(s) / run dmux --list-themes for details",
+                    self.catalog.warnings.len()
+                )
             } else {
                 detail
             };
@@ -675,7 +683,7 @@ impl Mux {
         }
 
         if self.mode == Mode::Theme {
-            picker::draw(&mut frame, area, self.theme_preview)?;
+            picker::draw(&mut frame, area, &self.catalog.themes, self.theme_preview)?;
         }
 
         let screen = self.panes[&tab.focus].parser.screen();

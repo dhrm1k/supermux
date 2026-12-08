@@ -1,0 +1,40 @@
+# dmux
+
+A terminal multiplexer with tabs, split panes, and program activity. Run `cargo run` to start it. Press **Ctrl-O** to open the theme picker.
+
+## Custom themes
+
+Create a TOML file in `~/.config/dmux/themes/`. If you set `XDG_CONFIG_HOME` to an absolute path, use `$XDG_CONFIG_HOME/dmux/themes/` instead.
+
+Save this example as `mint-dusk.toml`.
+
+```toml
+extends = "aqua"
+background = "#102020"
+foreground = "#E1F4EB"
+accent = "#80E2AD"
+accent_text = "#09251A"
+divider = "#42856B"
+glow = "none"
+
+[status]
+working = "#9CD9FF"
+blocked = "#FFD885"
+error = "#FFA2AC"
+```
+
+The filename without `.toml` is the theme ID. Use lowercase letters, digits, hyphens, and underscores. Built-in IDs are reserved. All fields are optional. Omitted colors come from the built-in specified by `extends`, which defaults to `lagoon`.
+
+| Field | Controls |
+|---|---|
+| `foreground`, `background` | Default pane text and background |
+| `bar`, `tab` | Bars and inactive tabs |
+| `accent`, `accent_text` | Highlights and highlighted text |
+| `divider`, `glow` | Split dividers and optional gradient endpoint |
+| `muted` | Secondary text |
+| `ansi` | An array of 16 colors in ANSI index order, from standard black through bright white |
+| `[status]` | `idle`, `working`, `done`, `blocked`, and `error` |
+
+Write color values as quoted `"#RRGGBB"` strings. Set `glow = "none"` for solid dividers.
+
+Open or reopen the picker with **Ctrl-O** to load new or edited files. Use the arrows to preview a theme, **Enter** to save it, and **Esc** to return to the applied theme. Run `dmux --list-themes` to list available IDs and see errors in any skipped files. Use `dmux --theme mint-dusk` to choose a theme for one launch.

@@ -32,12 +32,14 @@ fn run() -> io::Result<u8> {
         match args.next().as_deref() {
             Some(arg) if arg == "--help" || arg == "-h" => {
                 println!(
-                    "Usage: dmux [--theme NAME] | dmux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes."
+                    "Usage: dmux [--theme NAME] | dmux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes.\nCustom themes: $XDG_CONFIG_HOME/dmux/themes/*.toml (default: ~/.config/dmux/themes)."
                 );
                 return Ok(0);
             }
             Some(arg) if arg == "--list-themes" => {
-                for theme in theme::THEMES {
+                let catalog = theme::Catalog::discover();
+                report_theme_warnings(&catalog);
+                for theme in &catalog.themes {
                     println!("{}", theme.name);
                 }
                 return Ok(0);
@@ -52,7 +54,7 @@ fn run() -> io::Result<u8> {
                             "expected a theme name after --theme",
                         )
                     })?;
-                theme = Some(theme::named(&name)?);
+                theme = Some(name);
             }
             Some(arg) if arg == "--" && theme.is_none() => {
                 let program = args.next().ok_or_else(|| {
@@ -72,23 +74,41 @@ fn run() -> io::Result<u8> {
         }
     };
 
+    let status = match command {
+        Some(command) => {
+            require_terminal()?;
+            terminal::run(command)?
+        }
+        None => {
+            let catalog = theme::Catalog::discover();
+            report_theme_warnings(&catalog);
+            let index = match theme {
+                Some(name) => catalog.named(&name)?,
+                None => catalog.preferred()?,
+            };
+            require_terminal()?;
+            mux::run(catalog, index)?
+        }
+    };
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
+}
+
+fn require_terminal() -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "standard input and output must be terminals",
         ));
     }
+    Ok(())
+}
 
-    let status = match command {
-        Some(command) => terminal::run(command)?,
-        None => mux::run(match theme {
-            Some(theme) => theme,
-            None => theme::load()?,
-        })?,
-    };
-    Ok(status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8)
+fn report_theme_warnings(catalog: &theme::Catalog) {
+    for warning in &catalog.warnings {
+        eprintln!("dmux: {warning}");
+    }
 }
 
 fn shell_command() -> Command {

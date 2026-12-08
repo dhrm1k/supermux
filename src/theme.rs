@@ -1,14 +1,17 @@
 use crate::activity::State;
+use serde::Deserialize;
 use std::{
+    borrow::Cow,
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub type Rgb = u32;
 
+#[derive(Clone)]
 pub struct Theme {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub foreground: Rgb,
     pub background: Rgb,
     pub bar: Rgb,
@@ -22,9 +25,9 @@ pub struct Theme {
     pub ansi: [Rgb; 16],
 }
 
-pub const THEMES: &[Theme] = &[
+const BUILT_INS: &[Theme] = &[
     Theme {
-        name: "lagoon",
+        name: Cow::Borrowed("lagoon"),
         foreground: 0xd5e7ef,
         background: 0x101b24,
         bar: 0x192a36,
@@ -41,7 +44,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "ember",
+        name: Cow::Borrowed("ember"),
         foreground: 0xf1ddce,
         background: 0x23191a,
         bar: 0x352424,
@@ -58,7 +61,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "iris",
+        name: Cow::Borrowed("iris"),
         foreground: 0xe7ddfa,
         background: 0x1b1728,
         bar: 0x2b223e,
@@ -75,7 +78,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "paper",
+        name: Cow::Borrowed("paper"),
         foreground: 0x252d36,
         background: 0xf8f2e8,
         bar: 0xebe1d2,
@@ -92,7 +95,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "aqua",
+        name: Cow::Borrowed("aqua"),
         foreground: 0xd8f2f7,
         background: 0x071c25,
         bar: 0x0b2a38,
@@ -109,7 +112,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "fire",
+        name: Cow::Borrowed("fire"),
         foreground: 0xffe7d6,
         background: 0x1d1516,
         bar: 0x302022,
@@ -126,7 +129,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "summer",
+        name: Cow::Borrowed("summer"),
         foreground: 0x392b1b,
         background: 0xfffae8,
         bar: 0xffefbc,
@@ -143,7 +146,7 @@ pub const THEMES: &[Theme] = &[
         ],
     },
     Theme {
-        name: "high-contrast",
+        name: Cow::Borrowed("high-contrast"),
         foreground: 0xffffff,
         background: 0x000000,
         bar: 0x151515,
@@ -188,44 +191,223 @@ impl Theme {
     }
 }
 
-pub fn named(name: &str) -> io::Result<usize> {
-    THEMES
-        .iter()
-        .position(|theme| theme.name == name)
-        .ok_or_else(|| {
+pub struct Catalog {
+    pub themes: Vec<Theme>,
+    pub warnings: Vec<String>,
+}
+
+impl Catalog {
+    pub fn discover() -> Self {
+        let mut catalog = Self {
+            themes: BUILT_INS.to_vec(),
+            warnings: Vec::new(),
+        };
+        if let Some(dir) = config_dir() {
+            catalog.read_directory(&dir.join("themes"));
+        }
+        catalog
+    }
+
+    fn read_directory(&mut self, directory: &Path) {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                self.warnings
+                    .push(format!("{}: {error}", directory.display()));
+                return;
+            }
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "toml") => {
+                    paths.push(entry.path())
+                }
+                Ok(_) => {}
+                Err(error) => self
+                    .warnings
+                    .push(format!("{}: {error}", directory.display())),
+            }
+        }
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                continue;
+            }
+            match read_theme(&path) {
+                Ok(theme) => self.themes.push(theme),
+                Err(error) => self.warnings.push(format!("{}: {error}", path.display())),
+            }
+        }
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.themes.iter().position(|theme| theme.name == name)
+    }
+
+    pub fn named(&self, name: &str) -> io::Result<usize> {
+        self.find(name).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("unknown theme {name:?} (see --list-themes)"),
             )
         })
-}
+    }
 
-pub fn load() -> io::Result<usize> {
-    let Some(path) = path() else { return Ok(0) };
-    match fs::read_to_string(path) {
-        Ok(name) => named(name.trim()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(error),
+    pub fn preferred(&self) -> io::Result<usize> {
+        let Some(dir) = config_dir() else {
+            return Ok(0);
+        };
+        match fs::read_to_string(dir.join("theme")) {
+            Ok(name) => {
+                if let Some(index) = self.find(name.trim()) {
+                    return Ok(index);
+                }
+                eprintln!(
+                    "dmux: saved theme {:?} is unavailable. Using lagoon.",
+                    name.trim()
+                );
+                Ok(0)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        }
     }
 }
 
-pub fn save(index: usize) -> io::Result<()> {
-    let path = path().ok_or_else(|| io::Error::other("No configuration directory is available"))?;
-    fs::create_dir_all(path.parent().unwrap())?;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeFile {
+    extends: Option<String>,
+    foreground: Option<Color>,
+    background: Option<Color>,
+    bar: Option<Color>,
+    tab: Option<Color>,
+    accent: Option<Color>,
+    accent_text: Option<Color>,
+    divider: Option<Color>,
+    glow: Option<String>,
+    muted: Option<Color>,
+    ansi: Option<[Color; 16]>,
+    status: Option<StatusColors>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusColors {
+    idle: Option<Color>,
+    working: Option<Color>,
+    done: Option<Color>,
+    blocked: Option<Color>,
+    error: Option<Color>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Color(Rgb);
+
+impl TryFrom<String> for Color {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if let Some(hex) = value.strip_prefix('#')
+            && hex.len() == 6
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return u32::from_str_radix(hex, 16)
+                .map(Self)
+                .map_err(|_| "expected a color in #RRGGBB format");
+        }
+        Err("expected a color in #RRGGBB format")
+    }
+}
+
+fn read_theme(path: &Path) -> io::Result<Theme> {
+    let id = path.file_stem().and_then(|stem| stem.to_str()).filter(|stem| {
+        !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
+    }).ok_or_else(|| invalid("theme filenames may only use lowercase ASCII letters, digits, hyphens, and underscores"))?;
+    if BUILT_INS.iter().any(|theme| theme.name == id) {
+        return Err(invalid("theme ID is reserved by a built-in theme"));
+    }
+    if !path.is_file() {
+        return Err(invalid("expected a theme file"));
+    }
+
+    let contents = fs::read_to_string(path)?;
+    let file: ThemeFile = toml::from_str(&contents).map_err(|error| invalid(error.to_string()))?;
+    let base = match file.extends.as_deref() {
+        Some(name) => BUILT_INS
+            .iter()
+            .find(|theme| theme.name == name)
+            .ok_or_else(|| invalid(format!("extends must name a built-in theme, got {name:?}")))?,
+        None => &BUILT_INS[0],
+    };
+
+    let glow = match file.glow {
+        None => base.glow,
+        Some(value) if value == "none" => None,
+        Some(value) => Some(
+            Color::try_from(value)
+                .map_err(|_| invalid("glow must be a color in #RRGGBB format or \"none\""))?
+                .0,
+        ),
+    };
+    let mut statuses = base.statuses;
+    if let Some(status) = file.status {
+        for (slot, color) in statuses.iter_mut().zip([
+            status.idle,
+            status.working,
+            status.done,
+            status.blocked,
+            status.error,
+        ]) {
+            if let Some(color) = color {
+                *slot = color.0;
+            }
+        }
+    }
+
+    Ok(Theme {
+        name: Cow::Owned(id.to_owned()),
+        foreground: file.foreground.map_or(base.foreground, |color| color.0),
+        background: file.background.map_or(base.background, |color| color.0),
+        bar: file.bar.map_or(base.bar, |color| color.0),
+        tab: file.tab.map_or(base.tab, |color| color.0),
+        accent: file.accent.map_or(base.accent, |color| color.0),
+        accent_text: file.accent_text.map_or(base.accent_text, |color| color.0),
+        divider: file.divider.map_or(base.divider, |color| color.0),
+        glow,
+        muted: file.muted.map_or(base.muted, |color| color.0),
+        statuses,
+        ansi: file
+            .ansi
+            .map_or(base.ansi, |ansi| ansi.map(|color| color.0)),
+    })
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+pub fn save(theme: &Theme) -> io::Result<()> {
+    let directory =
+        config_dir().ok_or_else(|| io::Error::other("No configuration directory is available"))?;
+    fs::create_dir_all(&directory)?;
+    let path = directory.join("theme");
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&temporary)?;
-    let result =
-        writeln!(file, "{}", THEMES[index].name).and_then(|()| fs::rename(&temporary, &path));
+    let result = writeln!(file, "{}", theme.name).and_then(|()| fs::rename(&temporary, &path));
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }
     result
 }
 
-fn path() -> Option<PathBuf> {
+fn config_dir() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -235,7 +417,7 @@ fn path() -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join(".config"))
         })
-        .map(|path| path.join("dmux").join("theme"))
+        .map(|path| path.join("dmux"))
 }
 
 pub fn rgb(output: &mut impl Write, base: u8, value: Rgb) -> io::Result<()> {
