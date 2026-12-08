@@ -7,5 +7,7 @@ edition = "2024"
 base64 = "0.23.1"
 libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive"] }
+tempfile = "3.27.0"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
-vt100 = "0.18.1"
+unicode-width = "0.2.3"
+vt100 = { version = "0.18.1", default-features = false }

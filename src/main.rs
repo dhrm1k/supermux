@@ -84,7 +84,7 @@ fn run() -> io::Result<u8> {
             report_theme_warnings(&catalog);
             let index = match theme {
                 Some(name) => catalog.named(&name)?,
-                None => catalog.preferred()?,
+                None => catalog.preferred(),
             };
             require_terminal()?;
             mux::run(catalog, index)?
@@ -107,7 +107,17 @@ fn require_terminal() -> io::Result<()> {
 
 fn report_theme_warnings(catalog: &theme::Catalog) {
     for warning in &catalog.warnings {
-        eprintln!("dmux: {warning}");
+        let readable = warning
+            .chars()
+            .map(|ch| {
+                if ch.is_control() && !matches!(ch, '\n' | '\t') {
+                    '�'
+                } else {
+                    ch
+                }
+            })
+            .collect::<String>();
+        eprintln!("dmux: {readable}");
     }
 }
 

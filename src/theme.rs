@@ -9,7 +9,7 @@ use std::{
 
 pub type Rgb = u32;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: Cow<'static, str>,
     pub foreground: Rgb,
@@ -213,8 +213,7 @@ impl Catalog {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return,
             Err(error) => {
-                self.warnings
-                    .push(format!("{}: {error}", directory.display()));
+                self.warnings.push(format!("{directory:?}: {error}"));
                 return;
             }
         };
@@ -225,9 +224,7 @@ impl Catalog {
                     paths.push(entry.path())
                 }
                 Ok(_) => {}
-                Err(error) => self
-                    .warnings
-                    .push(format!("{}: {error}", directory.display())),
+                Err(error) => self.warnings.push(format!("{directory:?}: {error}")),
             }
         }
         paths.sort();
@@ -237,7 +234,7 @@ impl Catalog {
             }
             match read_theme(&path) {
                 Ok(theme) => self.themes.push(theme),
-                Err(error) => self.warnings.push(format!("{}: {error}", path.display())),
+                Err(error) => self.warnings.push(format!("{path:?}: {error}")),
             }
         }
     }
@@ -255,24 +252,27 @@ impl Catalog {
         })
     }
 
-    pub fn preferred(&self) -> io::Result<usize> {
+    pub fn preferred(&self) -> usize {
         let Some(dir) = config_dir() else {
-            return Ok(0);
+            return 0;
         };
-        match fs::read_to_string(dir.join("theme")) {
+        let path = dir.join("theme");
+        match fs::read_to_string(&path) {
             Ok(name) => {
                 if let Some(index) = self.find(name.trim()) {
-                    return Ok(index);
+                    return index;
                 }
                 eprintln!(
                     "dmux: saved theme {:?} is unavailable. Using lagoon.",
                     name.trim()
                 );
-                Ok(0)
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-            Err(error) => Err(error),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                eprintln!("dmux: cannot read saved theme at {path:?}: {error}. Using lagoon.")
+            }
         }
+        0
     }
 }
 
@@ -394,17 +394,11 @@ pub fn save(theme: &Theme) -> io::Result<()> {
     let directory =
         config_dir().ok_or_else(|| io::Error::other("No configuration directory is available"))?;
     fs::create_dir_all(&directory)?;
-    let path = directory.join("theme");
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary)?;
-    let result = writeln!(file, "{}", theme.name).and_then(|()| fs::rename(&temporary, &path));
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    result
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    writeln!(file, "{}", theme.name)?;
+    file.persist(directory.join("theme"))
+        .map_err(io::Error::from)?;
+    Ok(())
 }
 
 fn config_dir() -> Option<PathBuf> {

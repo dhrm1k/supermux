@@ -8,6 +8,8 @@ use std::{
     ops::Range,
 };
 
+use unicode_width::UnicodeWidthChar;
+
 pub struct TabStrip {
     start: usize,
     end: usize,
@@ -162,25 +164,30 @@ pub fn detail(
     text: &str,
     theme: &Theme,
 ) -> io::Result<()> {
-    let text = text
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_graphic() || ch == ' ' {
-                ch
-            } else {
-                ' '
-            }
-        })
-        .take(width.saturating_sub(1))
-        .collect::<String>();
-    let label = format!(" {text}");
     theme::style(
         output,
         state.map_or(theme.muted, |state| theme.status(state)),
         theme.bar,
         false,
     )?;
-    write!(output, "{label:<width$}\x1b[0m")
+    if width == 0 {
+        return output.write_all(b"\x1b[0m");
+    }
+    let mut remaining = width - 1;
+    output.write_all(b" ")?;
+    for ch in text.chars() {
+        if matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            continue;
+        }
+        let (ch, cells) = ch.width().map_or((' ', 1), |cells| (ch, cells));
+        if cells > remaining {
+            break;
+        }
+        write!(output, "{ch}")?;
+        remaining -= cells;
+    }
+    write!(output, "{:remaining$}\x1b[0m", "")
 }
 
 pub fn position(output: &mut impl Write, row: u16, col: u16) -> io::Result<()> {

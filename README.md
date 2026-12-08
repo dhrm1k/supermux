@@ -38,3 +38,8 @@ The filename without `.toml` is the theme ID. Use lowercase letters, digits, hyp
 Write color values as quoted `"#RRGGBB"` strings. Set `glow = "none"` for solid dividers.
 
 Open or reopen the picker with **Ctrl-O** to load new or edited files. Use the arrows to preview a theme, **Enter** to save it, and **Esc** to return to the applied theme. Run `dmux --list-themes` to list available IDs and see errors in any skipped files. Use `dmux --theme mint-dusk` to choose a theme for one launch.
+
+## Terminal compatibility
+
+Program activity accepts OSC 7501 reports with a payload of up to 1019 bytes.
+dmux ignores longer reports to keep escape-sequence buffering bounded.
