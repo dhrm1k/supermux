@@ -2,13 +2,13 @@ use crate::keys::Direction;
 
 pub type PaneId = usize;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Axis {
     Columns,
     Rows,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
     pub row: u16,
     pub col: u16,
@@ -16,6 +16,7 @@ pub struct Rect {
     pub cols: u16,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Layout {
     pub panes: Vec<(PaneId, Rect)>,
     pub dividers: Vec<(Axis, Rect)>,
@@ -54,17 +55,42 @@ impl Node {
         }
     }
 
-    pub fn remove(self, closed: PaneId) -> Option<Self> {
+    pub fn contains(&self, id: PaneId) -> bool {
         match self {
-            Self::Pane(id) => (id != closed).then_some(self),
-            Self::Split(axis, first, second) => match (first.remove(closed), second.remove(closed))
-            {
-                (Some(first), Some(second)) => {
-                    Some(Self::Split(axis, Box::new(first), Box::new(second)))
-                }
-                (first, second) => first.or(second),
-            },
+            Self::Pane(leaf) => *leaf == id,
+            Self::Split(_, first, second) => first.contains(id) || second.contains(id),
         }
+    }
+
+    pub fn first(&self) -> PaneId {
+        match self {
+            Self::Pane(id) => *id,
+            Self::Split(_, first, _) => first.first(),
+        }
+    }
+
+    pub fn remove(mut self, closed: PaneId) -> Option<Self> {
+        if matches!(self, Self::Pane(id) if id == closed) {
+            return None;
+        }
+        self.remove_leaf(closed);
+        Some(self)
+    }
+
+    fn remove_leaf(&mut self, closed: PaneId) -> bool {
+        let Self::Split(_, first, second) = self else {
+            return false;
+        };
+        let remove_first = matches!(first.as_ref(), Self::Pane(id) if *id == closed);
+        let remove_second = matches!(second.as_ref(), Self::Pane(id) if *id == closed);
+        if remove_first || remove_second {
+            let Self::Split(_, first, second) = std::mem::replace(self, Self::Pane(closed)) else {
+                unreachable!("matched split above");
+            };
+            *self = if remove_first { *second } else { *first };
+            return true;
+        }
+        first.remove_leaf(closed) || second.remove_leaf(closed)
     }
 
     pub fn arrange(&self, area: Rect, focused: PaneId) -> Layout {
@@ -176,5 +202,33 @@ impl Layout {
             })
             .min()
             .map(|(_, _, id)| id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_nested_pane_expands_sibling_and_preserves_other_split() {
+        let area = Rect {
+            row: 1,
+            col: 0,
+            rows: 20,
+            cols: 80,
+        };
+        let mut root = Node::Pane(1);
+        root.split(1, 2, Axis::Columns);
+        root.split(1, 3, Axis::Rows);
+
+        let before = root.arrange(area, 1).panes;
+        let root = root.remove(1).unwrap();
+        let after = root.arrange(area, 3).panes;
+
+        assert!(!root.contains(1));
+        assert_eq!(root.first(), 3);
+        assert!(after[0] == (3, Rect { cols: 40, ..area }));
+        assert!(after[1] == before[2]);
+        assert!(root.remove(2).unwrap().remove(3).is_none());
     }
 }

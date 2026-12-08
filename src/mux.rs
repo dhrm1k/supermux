@@ -3,24 +3,29 @@ use crate::{
     chrome::{self, TabStrip, position},
     keys::{Direction, Mode},
     layout::{Axis, Layout, Node, PaneId, Rect},
-    mouse::{Decoder, Event},
+    mouse::{Decoder, Event, Report},
     picker,
-    terminal::{self, INPUT},
+    render::Renderer,
+    terminal::{self, INPUT, RestoreTerminal, Signals},
     theme::{self, Catalog, Theme},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::File,
     io::{self, Read, Write},
     num::NonZeroU16,
     os::fd::AsRawFd,
     process::{Child, ExitStatus},
+    time::{Duration, Instant},
 };
 
 const PREFIX: u8 = 2;
+const MAX_PANE_INPUT: usize = 128 * 1024;
+const CHILD_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
-    let (_raw, settings) = terminal::raw_input()?;
+    let signals = Signals::install()?;
+    let (raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
     let mut mux = Mux {
         tabs: Vec::new(),
@@ -34,13 +39,17 @@ pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
         catalog,
         theme_preview: theme_index,
         pasting: false,
+        mouse_capture: None,
         notice: None,
     };
     mux.new_tab(area)?;
 
     let mut output = io::stdout().lock();
-    let display = Display::enter(&mut output)?;
-    mux.event_loop(display.output, area, footer)
+    let mut display = Display::enter(&mut output)?;
+    let result = mux.event_loop(&mut display, area, footer, &signals, &raw);
+    drop(display);
+    drop(raw);
+    result
 }
 
 struct Tab {
@@ -71,6 +80,7 @@ struct Mux {
     catalog: Catalog,
     theme_preview: usize,
     pasting: bool,
+    mouse_capture: Option<(PaneId, Rect)>,
     notice: Option<String>,
 }
 
@@ -88,7 +98,8 @@ impl Mux {
                 master,
                 child,
                 parser: vt100::Parser::new_with_callbacks(rows, cols, 0, Activity::default()),
-                pending: Vec::new(),
+                pending: VecDeque::new(),
+                hung_up: false,
             },
         );
         Ok(id)
@@ -147,34 +158,51 @@ impl Mux {
     }
 
     fn close(&mut self, id: PaneId) {
-        self.panes.remove(&id);
         let index = self
             .tabs
             .iter()
-            .position(|tab| {
-                let mut ids = Vec::new();
-                tab.root.ids(&mut ids);
-                ids.contains(&id)
-            })
+            .position(|tab| tab.root.contains(id))
             .unwrap();
+        if matches!(self.tabs[index].root, Node::Pane(_)) {
+            self.close_tab(index);
+            return;
+        }
         let tab = self.tabs.remove(index);
-        if let Some(root) = tab.root.remove(id) {
-            let mut ids = Vec::new();
-            root.ids(&mut ids);
-            let focus = if tab.focus == id { ids[0] } else { tab.focus };
-            self.tabs.insert(index, Tab { root, focus, ..tab });
-        } else if index < self.active || self.active == self.tabs.len() && self.active != 0 {
+        let root = tab.root.remove(id).unwrap();
+        let focus = if tab.focus == id {
+            root.first()
+        } else {
+            tab.focus
+        };
+        self.tabs.insert(index, Tab { root, focus, ..tab });
+        self.panes.remove(&id);
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        let tab = self.tabs.remove(index);
+        let mut ids = Vec::new();
+        tab.root.ids(&mut ids);
+        for id in ids {
+            self.panes.remove(&id);
+        }
+        if index < self.active || self.active == self.tabs.len() && self.active != 0 {
             self.active -= 1;
         }
     }
 
-    fn send(&mut self, bytes: &[u8]) {
-        let id = self.tabs[self.active].focus;
-        self.panes
-            .get_mut(&id)
-            .unwrap()
-            .pending
-            .extend_from_slice(bytes);
+    fn send(&mut self, bytes: &[u8]) -> bool {
+        self.send_to(self.tabs[self.active].focus, bytes)
+    }
+
+    fn send_to(&mut self, id: PaneId, bytes: &[u8]) -> bool {
+        let pane = self.panes.get_mut(&id).unwrap();
+        if bytes.len() <= MAX_PANE_INPUT - pane.pending.len() {
+            pane.pending.extend(bytes);
+            return false;
+        }
+        // Keep the mux shortcuts responsive if a pane stops reading input.
+        self.notice = Some("Pane input buffer is full; some input was dropped".into());
+        true
     }
 
     fn key(&mut self, bytes: &[u8], area: Rect) -> bool {
@@ -185,7 +213,7 @@ impl Mux {
                 self.pasting = false;
             }
             if matches!(self.mode, Mode::Normal | Mode::Locked) {
-                self.send(bytes);
+                return self.send(bytes);
             }
             return false;
         }
@@ -223,8 +251,7 @@ impl Mux {
             return true;
         }
         if self.mode == Mode::Locked {
-            self.send(bytes);
-            return false;
+            return self.send(bytes);
         }
         if self.mode == Mode::RenameTab {
             match bytes {
@@ -293,8 +320,7 @@ impl Mux {
             return true;
         }
         if self.mode == Mode::Normal {
-            self.send(bytes);
-            return false;
+            return self.send(bytes);
         }
         if matches!(bytes, b"\x1b" | b"\r" | b"\n") {
             self.mode = Mode::Normal;
@@ -334,11 +360,7 @@ impl Mux {
                 return true;
             }
             (Mode::Tab, b"x") => {
-                let mut ids = Vec::new();
-                self.tabs[self.active].root.ids(&mut ids);
-                for id in ids {
-                    self.close(id);
-                }
+                self.close_tab(self.active);
                 Ok(())
             }
             (Mode::Tab, b"n") | (Mode::Prefix, b"c") => self.new_tab(area),
@@ -429,39 +451,73 @@ impl Mux {
 
     fn event_loop(
         &mut self,
-        output: &mut impl Write,
+        display: &mut Display<'_, impl Write>,
         mut area: Rect,
         mut footer: u16,
+        signals: &Signals,
+        raw: &RestoreTerminal,
     ) -> io::Result<ExitStatus> {
         let mut buffer = [0; 8192];
-        let mut dirty = true;
         let mut mouse = Decoder::default();
+        let mut renderer = Renderer::default();
+        let mut fds = Vec::new();
+        let mut closed = Vec::new();
+        let mut layout = self.tabs[self.active].arrange(area);
+        let mut layout_changed = true;
+        let mut redraw = true;
+        let mut next_child_check = Instant::now();
+
         loop {
+            if let Some(status) = signals.termination() {
+                return Ok(status);
+            }
+            if signals.suspend_requested() {
+                display.leave()?;
+                raw.suspend()?;
+                display.resume()?;
+                renderer.invalidate();
+                redraw = true;
+            }
             let (current, current_footer) = pane_area(terminal::window_size()?);
             if (current.row, current.rows, current.cols, current_footer)
                 != (area.row, area.rows, area.cols, footer)
             {
                 footer = current_footer;
                 area = current;
-                dirty = true;
+                layout_changed = true;
+                for (index, tab) in self.tabs.iter().enumerate() {
+                    if index != self.active {
+                        for (id, rect) in tab.arrange(area).panes {
+                            self.panes.get_mut(&id).unwrap().resize(rect)?;
+                        }
+                    }
+                }
             }
-            if dirty {
-                let tab = &self.tabs[self.active];
-                let layout = tab.arrange(area);
+            if layout_changed {
+                layout = self.tabs[self.active].arrange(area);
                 for (id, rect) in &layout.panes {
                     self.panes.get_mut(id).unwrap().resize(*rect)?;
                 }
-                self.draw(output, area, footer, &layout)?;
+                layout_changed = false;
+                redraw = true;
+            }
+            if redraw {
+                self.draw(display.output, area, footer, &layout, &mut renderer)?;
+                redraw = false;
             }
 
-            let mut fds = Vec::with_capacity(self.panes.len() + 1);
+            fds.clear();
             fds.push(libc::pollfd {
                 fd: INPUT,
                 events: libc::POLLIN,
                 revents: 0,
             });
             fds.extend(self.panes.values().map(|pane| libc::pollfd {
-                fd: pane.master.as_raw_fd(),
+                fd: if pane.hung_up {
+                    -1
+                } else {
+                    pane.master.as_raw_fd()
+                },
                 events: libc::POLLIN
                     | if pane.pending.is_empty() {
                         0
@@ -470,7 +526,7 @@ impl Mux {
                     },
                 revents: 0,
             }));
-            // The timeout also checks for resizes and exits with a slave still open.
+            // The timeout checks size and child exits even if a slave stays open.
             if let Err(error) =
                 unsafe { terminal::check(libc::poll(fds.as_mut_ptr(), fds.len() as _, 50)) }
             {
@@ -480,33 +536,54 @@ impl Mux {
                 return Err(error);
             }
 
-            dirty = false;
-            let mut closed = Vec::new();
-            let tab = &self.tabs[self.active];
-            let mut visible = Vec::new();
-            tab.root.ids(&mut visible);
+            if fds.iter().any(|fd| fd.revents & libc::POLLNVAL != 0) {
+                return Err(io::Error::from_raw_os_error(libc::EBADF));
+            }
+            let now = Instant::now();
+            let check_children = now >= next_child_check;
+            if check_children {
+                next_child_check = now + CHILD_CHECK_INTERVAL;
+            }
             for ((id, pane), descriptor) in self.panes.iter_mut().zip(&fds[1..]) {
-                if descriptor.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                let events = descriptor.revents;
+                let hangup = events & (libc::POLLHUP | libc::POLLERR) != 0;
+                if events & libc::POLLIN != 0 || hangup {
                     let revision = pane.parser.callbacks().revision;
-                    dirty |= (pane.read(&mut buffer)? && visible.contains(id))
-                        || revision != pane.parser.callbacks().revision;
+                    let received = pane.read(&mut buffer)?;
+                    if received && layout.panes.iter().any(|(visible, _)| visible == id) {
+                        renderer.mark_pane_dirty(*id);
+                        redraw = true;
+                    }
+                    redraw |= revision != pane.parser.callbacks().revision;
+                    if hangup && !received {
+                        // poll reports HUP continuously, even with no requested events.
+                        pane.hung_up = true;
+                    }
                 }
-                if let Some(status) = pane.child.try_wait()? {
-                    closed.push((*id, status));
-                } else if descriptor.revents & libc::POLLOUT != 0 {
+                if check_children || hangup {
+                    if let Some(status) = pane.child.try_wait()? {
+                        closed.push((*id, status));
+                        continue;
+                    }
+                    if check_children && descriptor.fd == -1 {
+                        // An application may reopen a slave after closing it.
+                        pane.hung_up = false;
+                    }
+                }
+                if !pane.hung_up && events & libc::POLLOUT != 0 {
                     pane.write()?;
                 }
             }
-            for (id, status) in closed {
+            for (id, status) in closed.drain(..) {
                 self.close(id);
                 if self.tabs.is_empty() {
                     return Ok(status);
                 }
-                dirty = true;
+                layout_changed = true;
             }
 
             if let Some(bytes) = mouse.expired() {
-                dirty |= self.key(&bytes, area);
+                layout_changed |= self.key(&bytes, area);
             }
             if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
                 let count = unsafe { libc::read(INPUT, buffer.as_mut_ptr().cast(), buffer.len()) };
@@ -522,14 +599,13 @@ impl Mux {
                     });
                 }
                 for &byte in &buffer[..count as usize] {
-                    match mouse.push(byte) {
-                        Event::Key(byte) => dirty |= self.key(&[byte], area),
-                        Event::Bytes(bytes) => dirty |= self.key(&bytes, area),
-                        Event::Click { row, col } => {
-                            dirty |= self.click(area, row, col);
-                        }
-                        Event::Pending => {}
-                    }
+                    layout_changed |= match mouse.push(byte) {
+                        Event::Key(byte) => self.key(&[byte], area),
+                        Event::Bytes(bytes) => self.key(&bytes, area),
+                        Event::Mouse { raw, .. } if self.pasting => self.key(&raw, area),
+                        Event::Mouse { report, .. } => self.mouse(area, report),
+                        Event::Pending => false,
+                    };
                     if self.tabs.is_empty() {
                         // Closing the final pane with a shortcut is a successful exit.
                         use std::os::unix::process::ExitStatusExt;
@@ -540,31 +616,70 @@ impl Mux {
         }
     }
 
-    fn click(&mut self, area: Rect, row: u16, col: u16) -> bool {
-        if matches!(self.mode, Mode::Locked | Mode::RenameTab | Mode::Theme) || self.pasting {
+    fn mouse(&mut self, area: Rect, report: Report) -> bool {
+        if matches!(self.mode, Mode::RenameTab | Mode::Theme) {
             return false;
         }
+
+        if let Some((id, previous_rect)) = self.mouse_capture {
+            if report.continues_drag() {
+                if report.released() {
+                    self.mouse_capture = None;
+                }
+                if let Some(pane) = self.panes.get(&id) {
+                    let layout = self.tabs[self.active].arrange(area);
+                    let rect = layout
+                        .panes
+                        .iter()
+                        .find(|(pane_id, _)| *pane_id == id)
+                        .map_or(previous_rect, |(_, rect)| *rect);
+                    if let Some(bytes) = mouse_bytes(pane, &report, rect) {
+                        return self.send_to(id, &bytes);
+                    }
+                    return false;
+                }
+            }
+            self.mouse_capture = None;
+        }
+
+        let clickable = self.mode != Mode::Locked && report.primary_press();
+        let (row, col) = (report.row, report.col);
         if area.row != 0 && row == 0 {
-            if let Some(tab) =
-                TabStrip::new(area.cols.into(), self.tabs.len(), self.active).tab_at(col.into())
+            if clickable
+                && let Some(tab) =
+                    TabStrip::new(area.cols.into(), self.tabs.len(), self.active).tab_at(col.into())
             {
                 self.active = tab;
                 self.mode = Mode::Normal;
                 self.notice = None;
                 return true;
             }
-        } else {
-            let tab = &mut self.tabs[self.active];
-            let layout = tab.arrange(area);
-            if let Some((id, _)) = layout.panes.iter().find(|(_, rect)| {
-                (rect.row..rect.row + rect.rows).contains(&row)
-                    && (rect.col..rect.col + rect.cols).contains(&col)
-            }) {
-                tab.focus = *id;
-                return true;
-            }
+            return false;
         }
-        false
+
+        let tab = &mut self.tabs[self.active];
+        let layout = tab.arrange(area);
+        let Some((id, rect)) = layout.panes.iter().find(|(_, rect)| {
+            (rect.row..rect.row + rect.rows).contains(&row)
+                && (rect.col..rect.col + rect.cols).contains(&col)
+        }) else {
+            return false;
+        };
+        let changed = tab.focus != *id && clickable;
+        if changed {
+            tab.focus = *id;
+        }
+        if tab.focus != *id || !matches!(self.mode, Mode::Normal | Mode::Locked) {
+            return changed;
+        }
+
+        if let Some(bytes) = mouse_bytes(&self.panes[id], &report, *rect) {
+            if report.drag_button() {
+                self.mouse_capture = Some((*id, *rect));
+            }
+            return self.send_to(*id, &bytes) || changed;
+        }
+        changed
     }
 
     fn tab_status(&self, index: usize) -> Option<State> {
@@ -581,110 +696,112 @@ impl Mux {
         area: Rect,
         footer: u16,
         layout: &Layout,
+        renderer: &mut Renderer,
     ) -> io::Result<()> {
         let theme = if self.mode == Mode::Theme {
             &self.catalog.themes[self.theme_preview]
         } else {
             &self.theme
         };
-        let mut frame = Vec::new();
-        frame.write_all(b"\x1b[?25l")?;
-        theme::style(&mut frame, theme.divider, theme.background, false)?;
-        frame.write_all(b"\x1b[2J")?;
-        for &(axis, rect) in &layout.dividers {
-            match axis {
-                Axis::Columns => {
-                    for row in rect.row..rect.row + rect.rows {
-                        position(&mut frame, row, rect.col)?;
-                        if theme.glow.is_some() {
-                            theme::style(
-                                &mut frame,
-                                theme.divider_at(row - rect.row, rect.rows),
-                                theme.background,
-                                false,
-                            )?;
+        let overlay = self.mode == Mode::Theme;
+        let full = renderer.start(area, footer, layout, theme, overlay);
+        if full {
+            let frame = renderer.frame();
+            theme::style(frame, theme.divider, theme.background, false)?;
+            frame.write_all(b"\x1b[2J")?;
+            for &(axis, rect) in &layout.dividers {
+                match axis {
+                    Axis::Columns => {
+                        for row in rect.row..rect.row + rect.rows {
+                            position(frame, row, rect.col)?;
+                            if theme.glow.is_some() {
+                                theme::style(
+                                    frame,
+                                    theme.divider_at(row - rect.row, rect.rows),
+                                    theme.background,
+                                    false,
+                                )?;
+                            }
+                            frame.write_all("│".as_bytes())?;
                         }
-                        frame.write_all("│".as_bytes())?;
                     }
-                }
-                Axis::Rows => {
-                    position(&mut frame, rect.row, rect.col)?;
-                    if theme.glow.is_some() {
-                        for col in 0..rect.cols {
-                            theme::style(
-                                &mut frame,
-                                theme.divider_at(col, rect.cols),
-                                theme.background,
-                                false,
-                            )?;
-                            frame.write_all("─".as_bytes())?;
+                    Axis::Rows => {
+                        position(frame, rect.row, rect.col)?;
+                        if theme.glow.is_some() {
+                            for col in 0..rect.cols {
+                                theme::style(
+                                    frame,
+                                    theme.divider_at(col, rect.cols),
+                                    theme.background,
+                                    false,
+                                )?;
+                                frame.write_all("─".as_bytes())?;
+                            }
+                        } else {
+                            frame.write_all("─".repeat(rect.cols.into()).as_bytes())?;
                         }
-                    } else {
-                        frame.write_all("─".repeat(rect.cols.into()).as_bytes())?;
                     }
                 }
             }
         }
-        frame.write_all(b"\x1b[0m")?;
         for &(id, rect) in &layout.panes {
-            draw_pane(&mut frame, self.panes[&id].parser.screen(), rect, theme)?;
-        }
-        if area.row != 0 {
-            position(&mut frame, 0, 0)?;
-            TabStrip::new(area.cols.into(), self.tabs.len(), self.active).draw(
-                &mut frame,
-                area.cols.into(),
-                self.tabs.len(),
-                self.active,
-                theme,
-                |index| (self.tabs[index].name.as_deref(), self.tab_status(index)),
-            )?;
+            renderer.pane(id, self.panes[&id].parser.screen(), rect, theme, full)?;
         }
 
         let tab = &self.tabs[self.active];
-        let mut bottom = area.row + area.rows;
-        if footer == 2 {
-            let activity = self.panes[&tab.focus].parser.callbacks();
-            let detail = self
-                .notice
-                .clone()
-                .or_else(|| activity.summary())
-                .unwrap_or_else(|| {
-                    format!(
-                        "Tab {} of {}  /  Pane {}",
-                        self.active + 1,
-                        self.tabs.len(),
-                        tab.focus + 1
-                    )
-                });
-            position(&mut frame, bottom, 0)?;
-            let detail = if self.mode == Mode::RenameTab {
-                format!("Tab name: {}_", self.rename)
-            } else if self.mode == Mode::Theme && !self.catalog.warnings.is_empty() {
-                format!(
-                    "{} theme load warning(s) / run dmux --list-themes for details",
-                    self.catalog.warnings.len()
-                )
-            } else {
-                detail
-            };
-            chrome::detail(
-                &mut frame,
-                area.cols.into(),
-                activity.state(),
-                &detail,
-                theme,
-            )?;
-            bottom += 1;
-        }
-        if footer > 0 {
-            position(&mut frame, bottom, 0)?;
-            chrome::shortcuts(&mut frame, area.cols.into(), self.mode, theme)?;
-        }
+        renderer.chrome(full, overlay, |frame| {
+            if area.row != 0 {
+                position(frame, 0, 0)?;
+                TabStrip::new(area.cols.into(), self.tabs.len(), self.active).draw(
+                    frame,
+                    area.cols.into(),
+                    self.tabs.len(),
+                    self.active,
+                    theme,
+                    |index| (self.tabs[index].name.as_deref(), self.tab_status(index)),
+                )?;
+            }
 
-        if self.mode == Mode::Theme {
-            picker::draw(&mut frame, area, &self.catalog.themes, self.theme_preview)?;
-        }
+            let mut bottom = area.row + area.rows;
+            if footer == 2 {
+                let activity = self.panes[&tab.focus].parser.callbacks();
+                let detail = self
+                    .notice
+                    .clone()
+                    .or_else(|| activity.summary())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Tab {} of {}  /  Pane {}",
+                            self.active + 1,
+                            self.tabs.len(),
+                            tab.focus + 1
+                        )
+                    });
+                position(frame, bottom, 0)?;
+                let detail = if self.mode == Mode::RenameTab {
+                    format!("Tab name: {}_", self.rename)
+                } else if self.mode == Mode::Theme && !self.catalog.warnings.is_empty() {
+                    format!(
+                        "{} theme load warning(s) / run dmux --list-themes for details",
+                        self.catalog.warnings.len()
+                    )
+                } else {
+                    detail
+                };
+                chrome::detail(frame, area.cols.into(), activity.state(), &detail, theme)?;
+                bottom += 1;
+            }
+            if footer > 0 {
+                position(frame, bottom, 0)?;
+                chrome::shortcuts(frame, area.cols.into(), self.mode, theme)?;
+            }
+
+            if self.mode == Mode::Theme {
+                picker::draw(frame, area, &self.catalog.themes, self.theme_preview)?;
+            }
+
+            Ok(())
+        })?;
 
         let screen = self.panes[&tab.focus].parser.screen();
         let rect = layout
@@ -693,35 +810,65 @@ impl Mux {
             .find(|(id, _)| *id == tab.focus)
             .unwrap()
             .1;
-        let (row, col) = screen.cursor_position();
-        position(
-            &mut frame,
-            rect.row + row.min(rect.rows - 1),
-            rect.col + col.min(rect.cols - 1),
-        )?;
-        frame.write_all(if screen.application_cursor() {
-            b"\x1b[?1h"
-        } else {
-            b"\x1b[?1l"
-        })?;
-        frame.write_all(if screen.bracketed_paste() {
-            b"\x1b[?2004h"
-        } else {
-            b"\x1b[?2004l"
-        })?;
-        if !screen.hide_cursor() && self.mode != Mode::Theme {
-            frame.write_all(b"\x1b[?25h")?;
-        }
-        output.write_all(&frame)?;
-        output.flush()
+        renderer.finish(output, |frame| {
+            let (row, col) = screen.cursor_position();
+            position(
+                frame,
+                rect.row + row.min(rect.rows - 1),
+                rect.col + col.min(rect.cols - 1),
+            )?;
+            frame.write_all(if screen.application_cursor() {
+                b"\x1b[?1h"
+            } else {
+                b"\x1b[?1l"
+            })?;
+            frame.write_all(if screen.application_keypad() {
+                b"\x1b="
+            } else {
+                b"\x1b>"
+            })?;
+            let cursor = match screen.cursor_style() {
+                vt100::CursorStyle::Default => 0,
+                vt100::CursorStyle::BlinkBlock => 1,
+                vt100::CursorStyle::SteadyBlock => 2,
+                vt100::CursorStyle::BlinkUnderline => 3,
+                vt100::CursorStyle::SteadyUnderline => 4,
+                vt100::CursorStyle::BlinkVerticalBar => 5,
+                vt100::CursorStyle::SteadyVerticalBar => 6,
+            };
+            write!(frame, "\x1b[{cursor} q")?;
+            frame.write_all(if screen.bracketed_paste() {
+                b"\x1b[?2004h"
+            } else {
+                b"\x1b[?2004l"
+            })?;
+            crate::mouse::tracking(frame, screen.mouse_protocol_mode())?;
+            frame.write_all(if !screen.hide_cursor() && !overlay {
+                b"\x1b[?25h"
+            } else {
+                b"\x1b[?25l"
+            })?;
+            Ok(())
+        })
     }
+}
+
+fn mouse_bytes(pane: &Pane, report: &Report, rect: Rect) -> Option<Vec<u8>> {
+    let screen = pane.parser.screen();
+    report.encode(
+        screen.mouse_protocol_mode(),
+        screen.mouse_protocol_encoding(),
+        report.row.saturating_sub(rect.row).min(rect.rows - 1),
+        report.col.saturating_sub(rect.col).min(rect.cols - 1),
+    )
 }
 
 struct Pane {
     master: File,
     child: Child,
     parser: vt100::Parser<Activity>,
-    pending: Vec<u8>,
+    pending: VecDeque<u8>,
+    hung_up: bool,
 }
 
 impl Pane {
@@ -738,8 +885,12 @@ impl Pane {
         match self.master.read(buffer) {
             Ok(count) => {
                 self.parser.process(&buffer[..count]);
-                self.pending
-                    .append(&mut self.parser.callbacks_mut().replies);
+                let replies = &mut self.parser.callbacks_mut().replies;
+                if replies.len() <= MAX_PANE_INPUT - self.pending.len() {
+                    self.pending.extend(replies.drain(..));
+                } else {
+                    replies.clear();
+                }
                 Ok(count != 0)
             }
             Err(error)
@@ -752,7 +903,7 @@ impl Pane {
     }
 
     fn write(&mut self) -> io::Result<()> {
-        match self.master.write(&self.pending) {
+        match self.master.write(self.pending.as_slices().0) {
             Ok(count) => {
                 self.pending.drain(..count);
                 Ok(())
@@ -780,21 +931,28 @@ struct Display<'a, W: Write> {
 
 impl<'a, W: Write> Display<'a, W> {
     fn enter(output: &'a mut W) -> io::Result<Self> {
-        let display = Self { output };
-        display
-            .output
-            .write_all(b"\x1b[?1049h\x1b[?7l\x1b[?1000h\x1b[?1006h")?;
-        display.output.flush()?;
+        let mut display = Self { output };
+        display.resume()?;
         Ok(display)
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        self.output
+            .write_all(b"\x1b[?1049h\x1b[?7l\x1b[?1000h\x1b[?1006h")?;
+        self.output.flush()
+    }
+
+    fn leave(&mut self) -> io::Result<()> {
+        self.output.write_all(
+            b"\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1l\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b>\x1b[0 q",
+        )?;
+        self.output.flush()
     }
 }
 
 impl<W: Write> Drop for Display<'_, W> {
     fn drop(&mut self) {
-        let _ = self.output.write_all(
-            b"\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?1049l",
-        );
-        let _ = self.output.flush();
+        let _ = self.leave();
     }
 }
 
@@ -826,95 +984,4 @@ fn dimensions(area: Rect) -> (NonZeroU16, NonZeroU16) {
         NonZeroU16::new(area.rows).unwrap(),
         NonZeroU16::new(area.cols).unwrap(),
     )
-}
-
-fn draw_pane(
-    output: &mut impl Write,
-    screen: &vt100::Screen,
-    area: Rect,
-    theme: &Theme,
-) -> io::Result<()> {
-    let mut style = Style::default();
-    style.write(output, theme)?;
-    for row in 0..area.rows {
-        position(output, area.row + row, area.col)?;
-        for col in 0..area.cols {
-            let Some(cell) = screen.cell(row, col) else {
-                continue;
-            };
-            if cell.is_wide_continuation() {
-                continue;
-            }
-            let next = Style::from_cell(cell);
-            if next != style {
-                next.write(output, theme)?;
-                style = next;
-            }
-            if cell.contents().is_empty() || cell.is_wide() && col == area.cols - 1 {
-                output.write_all(b" ")?;
-            } else {
-                output.write_all(cell.contents().as_bytes())?;
-            }
-        }
-    }
-    output.write_all(b"\x1b[0m")
-}
-
-#[derive(Default, PartialEq, Eq)]
-struct Style {
-    fg: vt100::Color,
-    bg: vt100::Color,
-    bold: bool,
-    dim: bool,
-    italic: bool,
-    underline: bool,
-    inverse: bool,
-}
-
-impl Style {
-    fn from_cell(cell: &vt100::Cell) -> Self {
-        Self {
-            fg: cell.fgcolor(),
-            bg: cell.bgcolor(),
-            bold: cell.bold(),
-            dim: cell.dim(),
-            italic: cell.italic(),
-            underline: cell.underline(),
-            inverse: cell.inverse(),
-        }
-    }
-
-    fn write(&self, output: &mut impl Write, theme: &Theme) -> io::Result<()> {
-        output.write_all(b"\x1b[0")?;
-        for (enabled, code) in [
-            (self.bold, 1),
-            (self.dim, 2),
-            (self.italic, 3),
-            (self.underline, 4),
-            (self.inverse, 7),
-        ] {
-            if enabled {
-                write!(output, ";{code}")?;
-            }
-        }
-        for (color, base) in [(self.fg, 38), (self.bg, 48)] {
-            match color {
-                vt100::Color::Default => theme::rgb(
-                    output,
-                    base,
-                    if base == 38 {
-                        theme.foreground
-                    } else {
-                        theme.background
-                    },
-                )?,
-                vt100::Color::Idx(index) if index < 16 => {
-                    theme::rgb(output, base, theme.ansi[usize::from(index)])?
-                }
-                vt100::Color::Idx(index) => write!(output, ";{base};5;{index}")?,
-                vt100::Color::Rgb(r, g, b) => write!(output, ";{base};2;{r};{g};{b}")?,
-            }
-        }
-        output.write_all(b"m")
-    }
 }

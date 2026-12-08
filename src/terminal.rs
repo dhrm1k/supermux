@@ -3,26 +3,84 @@ use std::{
     io::{self, Read, Write},
     mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd, RawFd},
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     process::{Child, Command, ExitStatus},
     ptr,
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
 pub(crate) const INPUT: RawFd = libc::STDIN_FILENO;
 const OUTPUT: RawFd = libc::STDOUT_FILENO;
 
+static TERMINATION: AtomicI32 = AtomicI32::new(0);
+static SUSPEND: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn record_signal(signal: libc::c_int) {
+    if signal == libc::SIGTSTP {
+        SUSPEND.store(true, Ordering::Relaxed);
+    } else {
+        let _ = TERMINATION.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+
+pub(crate) struct Signals(Vec<(libc::c_int, libc::sigaction)>);
+
+impl Signals {
+    pub(crate) fn install() -> io::Result<Self> {
+        TERMINATION.store(0, Ordering::Relaxed);
+        SUSPEND.store(false, Ordering::Relaxed);
+        let mut handlers = Self(Vec::new());
+        // Only record the signal here. The relay and display guards perform
+        // process cleanup and terminal restoration outside the handler.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = record_signal as *const () as libc::sighandler_t;
+            check(libc::sigemptyset(&mut action.sa_mask))?;
+            for signal in [
+                libc::SIGHUP,
+                libc::SIGINT,
+                libc::SIGQUIT,
+                libc::SIGTERM,
+                libc::SIGTSTP,
+            ] {
+                let mut previous = MaybeUninit::uninit();
+                check(libc::sigaction(signal, &action, previous.as_mut_ptr()))?;
+                handlers.0.push((signal, previous.assume_init()));
+            }
+        }
+        Ok(handlers)
+    }
+
+    pub(crate) fn suspend_requested(&self) -> bool {
+        SUSPEND.swap(false, Ordering::Relaxed)
+    }
+
+    pub(crate) fn termination(&self) -> Option<ExitStatus> {
+        let signal = TERMINATION.load(Ordering::Relaxed);
+        (signal != 0).then(|| ExitStatus::from_raw(signal))
+    }
+}
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        for (signal, previous) in self.0.iter().rev() {
+            unsafe { libc::sigaction(*signal, previous, ptr::null_mut()) };
+        }
+    }
+}
+
 pub fn run(command: Command) -> io::Result<ExitStatus> {
-    let (_restore, settings) = raw_input()?;
+    let signals = Signals::install()?;
+    let (restore, settings) = raw_input()?;
     let size = window_size()?;
     let (mut child, mut master) = spawn(command, &settings, &size)?;
-    let result = relay(&mut child, &mut master, size);
+    let result = relay(&mut child, &mut master, size, &signals, &restore);
     drop(master);
-    if result.is_err() {
+    if result.is_err() || signals.termination().is_some() {
         let _ = child.kill();
+        let _ = child.wait();
     }
-    let status = child.wait();
-    result?;
-    status
+    signals.termination().map_or(result, Ok)
 }
 
 pub(crate) fn raw_input() -> io::Result<(RestoreTerminal, libc::termios)> {
@@ -32,12 +90,9 @@ pub(crate) fn raw_input() -> io::Result<(RestoreTerminal, libc::termios)> {
         check(libc::tcgetattr(INPUT, settings.as_mut_ptr()))?;
         settings.assume_init()
     };
-    let mut raw = settings;
-    unsafe {
-        libc::cfmakeraw(&mut raw);
-        check(libc::tcsetattr(INPUT, libc::TCSANOW, &raw))?;
-    }
-    Ok((RestoreTerminal(settings), settings))
+    let restore = RestoreTerminal(settings);
+    restore.apply_raw()?;
+    Ok((restore, settings))
 }
 
 pub(crate) fn spawn(
@@ -100,14 +155,28 @@ fn open_pty(settings: &libc::termios, size: &libc::winsize) -> io::Result<(File,
     }
 }
 
-fn relay(child: &mut Child, master: &mut File, mut size: libc::winsize) -> io::Result<()> {
+fn relay(
+    child: &mut Child,
+    master: &mut File,
+    mut size: libc::winsize,
+    signals: &Signals,
+    restore: &RestoreTerminal,
+) -> io::Result<ExitStatus> {
     let mut output = io::stdout().lock();
     let mut input_buffer = [0; 8192];
     let mut output_buffer = [0; 8192];
     let mut pending = 0..0;
+    let mut closed = false;
 
     loop {
-        if child.try_wait()?.is_some() {
+        if let Some(status) = signals.termination() {
+            return Ok(status);
+        }
+        if signals.suspend_requested() {
+            restore.suspend()?;
+            continue;
+        }
+        if let Some(status) = child.try_wait()? {
             // Background jobs can retain the slave after the shell exits.
             // Flush queued output without waiting for those jobs to close it.
             for _ in 0..8 {
@@ -115,28 +184,33 @@ fn relay(child: &mut Child, master: &mut File, mut size: libc::winsize) -> io::R
                     break;
                 }
             }
-            return Ok(());
+            return Ok(status);
         }
 
         let current = window_size()?;
-        if (
-            current.ws_row,
-            current.ws_col,
-            current.ws_xpixel,
-            current.ws_ypixel,
-        ) != (size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
+        if !closed
+            && (
+                current.ws_row,
+                current.ws_col,
+                current.ws_xpixel,
+                current.ws_ypixel,
+            ) != (size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel)
         {
             resize(master, &current)?;
             size = current;
         }
         let mut fds = [
             libc::pollfd {
-                fd: if pending.is_empty() { INPUT } else { -1 },
-                events: libc::POLLIN,
+                fd: INPUT,
+                events: if pending.is_empty() && !closed {
+                    libc::POLLIN
+                } else {
+                    0
+                },
                 revents: 0,
             },
             libc::pollfd {
-                fd: master.as_raw_fd(),
+                fd: if closed { -1 } else { master.as_raw_fd() },
                 events: libc::POLLIN | if pending.is_empty() { 0 } else { libc::POLLOUT },
                 revents: 0,
             },
@@ -151,18 +225,37 @@ fn relay(child: &mut Child, master: &mut File, mut size: libc::winsize) -> io::R
             return Err(error);
         }
 
+        if fds.iter().any(|fd| fd.revents & libc::POLLNVAL != 0) {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
+        if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Terminal disconnected",
+            ));
+        }
+
+        // After one poll without the master, let a reopened slave produce
+        // data again. This also throttles persistent hangup notifications.
+        closed = false;
         if fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
             && !forward_output(master, &mut output, &mut output_buffer)?
-            && fds[1].revents & libc::POLLHUP != 0
+            && fds[1].revents & (libc::POLLHUP | libc::POLLERR) != 0
         {
-            return Ok(());
+            // Some commands close every slave descriptor and continue running.
+            // Ignore the hung-up master while waiting for the process to exit.
+            closed = true;
+            pending = 0..0;
         }
-        if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+        if !closed && fds[0].revents & libc::POLLIN != 0 {
             // Read directly so a userspace input buffer cannot hide bytes from poll.
             let count =
                 unsafe { libc::read(INPUT, input_buffer.as_mut_ptr().cast(), input_buffer.len()) };
             if count == 0 {
-                return Ok(());
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Terminal disconnected",
+                ));
             }
             if count < 0 {
                 let error = io::Error::last_os_error();
@@ -173,7 +266,7 @@ fn relay(child: &mut Child, master: &mut File, mut size: libc::winsize) -> io::R
             }
             pending = 0..count as usize;
         }
-        if fds[1].revents & libc::POLLOUT != 0 {
+        if !closed && fds[1].revents & libc::POLLOUT != 0 {
             match master.write(&input_buffer[pending.clone()]) {
                 Ok(count) => pending.start += count,
                 Err(error) if retryable(&error) => {}
@@ -230,12 +323,33 @@ pub(crate) fn check(result: libc::c_int) -> io::Result<()> {
 
 pub(crate) struct RestoreTerminal(libc::termios);
 
-impl Drop for RestoreTerminal {
-    fn drop(&mut self) {
-        while let Err(error) = unsafe { check(libc::tcsetattr(INPUT, libc::TCSANOW, &self.0)) } {
-            if error.kind() != io::ErrorKind::Interrupted {
-                break;
+impl RestoreTerminal {
+    fn apply_raw(&self) -> io::Result<()> {
+        let mut raw = self.0;
+        unsafe { libc::cfmakeraw(&mut raw) };
+        Self::set(&raw)
+    }
+
+    pub(crate) fn suspend(&self) -> io::Result<()> {
+        Self::set(&self.0)?;
+        // SIGTSTP has a handler in dmux. SIGSTOP guarantees we stop only after
+        // restoring the tty and that SIGCONT resumes at the next statement.
+        unsafe { check(libc::kill(libc::getpid(), libc::SIGSTOP))? };
+        self.apply_raw()
+    }
+
+    fn set(settings: &libc::termios) -> io::Result<()> {
+        loop {
+            match unsafe { check(libc::tcsetattr(INPUT, libc::TCSANOW, settings)) } {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                result => return result,
             }
         }
+    }
+}
+
+impl Drop for RestoreTerminal {
+    fn drop(&mut self) {
+        let _ = Self::set(&self.0);
     }
 }
