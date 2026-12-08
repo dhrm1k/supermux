@@ -16,6 +16,7 @@ pub struct Theme {
     pub accent: Rgb,
     pub accent_text: Rgb,
     pub divider: Rgb,
+    pub glow: Option<Rgb>,
     pub muted: Rgb,
     pub statuses: [Rgb; 5],
     pub ansi: [Rgb; 16],
@@ -31,6 +32,7 @@ pub const THEMES: &[Theme] = &[
         accent: 0x62daca,
         accent_text: 0x082e31,
         divider: 0x457b89,
+        glow: None,
         muted: 0x9bafbc,
         statuses: [0x9bafbc, 0x8cc9ff, 0x9ddf92, 0xffd084, 0xffa0b0],
         ansi: [
@@ -47,6 +49,7 @@ pub const THEMES: &[Theme] = &[
         accent: 0xfaa975,
         accent_text: 0x361c18,
         divider: 0x945d4b,
+        glow: None,
         muted: 0xc5a89b,
         statuses: [0xc5a89b, 0xa9c6f1, 0xc8dc96, 0xffd083, 0xffa4a3],
         ansi: [
@@ -63,6 +66,7 @@ pub const THEMES: &[Theme] = &[
         accent: 0xc7a4f4,
         accent_text: 0x261837,
         divider: 0x7b649c,
+        glow: None,
         muted: 0xbcacd1,
         statuses: [0xbcacd1, 0xaec4ff, 0xa8e7b4, 0xffd594, 0xffa6c4],
         ansi: [
@@ -79,6 +83,7 @@ pub const THEMES: &[Theme] = &[
         accent: 0x295e79,
         accent_text: 0xffffff,
         divider: 0x887a69,
+        glow: None,
         muted: 0x62594d,
         statuses: [0x62594d, 0x254d96, 0x2e6639, 0x795017, 0x9b2c4b],
         ansi: [
@@ -86,9 +91,92 @@ pub const THEMES: &[Theme] = &[
             0x51473d, 0xb32e47, 0x3b753f, 0x895b16, 0x3466a8, 0x875193, 0x287880, 0xfdf7ed,
         ],
     },
+    Theme {
+        name: "aqua",
+        foreground: 0xd8f2f7,
+        background: 0x071c25,
+        bar: 0x0b2a38,
+        tab: 0x124255,
+        accent: 0x63e0e2,
+        accent_text: 0x06242e,
+        divider: 0x237b90,
+        glow: Some(0x22bfae),
+        muted: 0x8ab4c3,
+        statuses: [0x8ab4c3, 0x81ccff, 0x79e6ab, 0xffce78, 0xff9eaf],
+        ansi: [
+            0x12313c, 0xe97b8d, 0x61c991, 0xe0ae68, 0x6ba9eb, 0xb995d7, 0x47cad1, 0xc5e9f0,
+            0x527c8b, 0xff9bad, 0x8becaf, 0xffd784, 0x99cbff, 0xdabbae, 0x82f2f0, 0xeeffff,
+        ],
+    },
+    Theme {
+        name: "fire",
+        foreground: 0xffe7d6,
+        background: 0x1d1516,
+        bar: 0x302022,
+        tab: 0x4a2825,
+        accent: 0xffa550,
+        accent_text: 0x33180c,
+        divider: 0x8e443c,
+        glow: Some(0xf46b45),
+        muted: 0xc6a198,
+        statuses: [0xc6a198, 0xa9d5ff, 0xaee793, 0xffda79, 0xff9aa4],
+        ansi: [
+            0x3a2525, 0xee737b, 0x96c97e, 0xe7ad56, 0x87b0e5, 0xd99bbb, 0x8acbc0, 0xe9c5b0,
+            0x856764, 0xffa3aa, 0xbfefa2, 0xffd780, 0xafdaff, 0xfab4d7, 0xb2efd9, 0xfff4e7,
+        ],
+    },
+    Theme {
+        name: "summer",
+        foreground: 0x392b1b,
+        background: 0xfffae8,
+        bar: 0xffefbc,
+        tab: 0xffe5a2,
+        accent: 0xf4bb44,
+        accent_text: 0x442606,
+        divider: 0xa87c2e,
+        glow: Some(0xe3b658),
+        muted: 0x695336,
+        statuses: [0x695336, 0x185b7e, 0x30652e, 0x783d06, 0xa02e39],
+        ansi: [
+            0x352a20, 0xa32637, 0x38642f, 0x80530b, 0x26568b, 0x78447c, 0x21676a, 0x736149,
+            0x564638, 0xb22e42, 0x477544, 0x8c5f14, 0x2862a0, 0x8c4f8c, 0x2b7176, 0xfffefe,
+        ],
+    },
+    Theme {
+        name: "high-contrast",
+        foreground: 0xffffff,
+        background: 0x000000,
+        bar: 0x151515,
+        tab: 0x303030,
+        accent: 0xffffff,
+        accent_text: 0x000000,
+        divider: 0xffffff,
+        glow: None,
+        muted: 0xd0d0d0,
+        statuses: [0xd0d0d0, 0x6bddff, 0x67ff67, 0xffff42, 0xff7186],
+        ansi: [
+            0x000000, 0xff596f, 0x55e955, 0xffec40, 0x748fff, 0xec70ff, 0x41e9ff, 0xe2e2e2,
+            0x999999, 0xff8a96, 0x8dff80, 0xffff86, 0xb1c0ff, 0xf7b4ff, 0xa0ffff, 0xffffff,
+        ],
+    },
 ];
 
 impl Theme {
+    pub fn divider_at(&self, index: u16, length: u16) -> Rgb {
+        let Some(glow) = self.glow else {
+            return self.divider;
+        };
+        let span = u32::from(length.saturating_sub(1).max(1));
+        let progress = u32::from(index);
+        let mut color = 0;
+        for shift in [16, 8, 0] {
+            let start = (self.divider >> shift) & 255;
+            let end = (glow >> shift) & 255;
+            color |= ((start * (span - progress) + end * progress) / span) << shift;
+        }
+        color
+    }
+
     pub fn status(&self, state: State) -> Rgb {
         self.statuses[match state {
             State::Idle => 0,

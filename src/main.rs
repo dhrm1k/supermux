@@ -4,6 +4,7 @@ mod keys;
 mod layout;
 mod mouse;
 mod mux;
+mod picker;
 mod terminal;
 mod theme;
 

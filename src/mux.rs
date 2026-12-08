@@ -1,9 +1,10 @@
 use crate::{
     activity::{Activity, State},
-    chrome::{self, TabStrip},
+    chrome::{self, TabStrip, position},
     keys::{Direction, Mode},
     layout::{Axis, Layout, Node, PaneId, Rect},
     mouse::{Decoder, Event},
+    picker,
     terminal::{self, INPUT},
     theme::{self, THEMES, Theme},
 };
@@ -592,12 +593,32 @@ impl Mux {
                 Axis::Columns => {
                     for row in rect.row..rect.row + rect.rows {
                         position(&mut frame, row, rect.col)?;
+                        if theme.glow.is_some() {
+                            theme::style(
+                                &mut frame,
+                                theme.divider_at(row - rect.row, rect.rows),
+                                theme.background,
+                                false,
+                            )?;
+                        }
                         frame.write_all("│".as_bytes())?;
                     }
                 }
                 Axis::Rows => {
                     position(&mut frame, rect.row, rect.col)?;
-                    frame.write_all("─".repeat(rect.cols.into()).as_bytes())?;
+                    if theme.glow.is_some() {
+                        for col in 0..rect.cols {
+                            theme::style(
+                                &mut frame,
+                                theme.divider_at(col, rect.cols),
+                                theme.background,
+                                false,
+                            )?;
+                            frame.write_all("─".as_bytes())?;
+                        }
+                    } else {
+                        frame.write_all("─".repeat(rect.cols.into()).as_bytes())?;
+                    }
                 }
             }
         }
@@ -654,7 +675,7 @@ impl Mux {
         }
 
         if self.mode == Mode::Theme {
-            draw_theme_picker(&mut frame, area, self.theme_preview)?;
+            picker::draw(&mut frame, area, self.theme_preview)?;
         }
 
         let screen = self.panes[&tab.focus].parser.screen();
@@ -799,10 +820,6 @@ fn dimensions(area: Rect) -> (NonZeroU16, NonZeroU16) {
     )
 }
 
-fn position(output: &mut impl Write, row: u16, col: u16) -> io::Result<()> {
-    write!(output, "\x1b[{};{}H", row + 1, col + 1)
-}
-
 fn draw_pane(
     output: &mut impl Write,
     screen: &vt100::Screen,
@@ -892,48 +909,4 @@ impl Style {
         }
         output.write_all(b"m")
     }
-}
-
-fn draw_theme_picker(output: &mut impl Write, area: Rect, selected: usize) -> io::Result<()> {
-    let theme = &THEMES[selected];
-    let width = area.cols.min(40);
-    let col = area.col + (area.cols - width) / 2;
-    let title = usize::from(area.rows > 1);
-    let rows = (usize::from(area.rows) - title).min(THEMES.len());
-    let start = selected.saturating_sub(rows / 2).min(THEMES.len() - rows);
-    let row = area.row + (area.rows - (rows + title) as u16) / 2;
-    if title != 0 {
-        position(output, row, col)?;
-        theme::style(output, theme.accent, theme.bar, true)?;
-        let label = " Theme preview";
-        let width = usize::from(width);
-        write!(output, "{:<width$}", &label[..label.len().min(width)])?;
-    }
-
-    for (line, option) in THEMES[start..start + rows].iter().enumerate() {
-        let focused = start + line == selected;
-        position(output, row + (line + title) as u16, col)?;
-        let (fg, bg) = if focused {
-            (theme.accent_text, theme.accent)
-        } else {
-            (theme.foreground, theme.tab)
-        };
-        theme::style(output, fg, bg, focused)?;
-        let marker = if focused { '>' } else { ' ' };
-        let label = format!(" {marker} {}", option.name);
-        let width = usize::from(width);
-        if width < 24 {
-            write!(output, "{:<width$}", &label[..label.len().min(width)])?;
-            continue;
-        }
-        let label_width = width - 17;
-        write!(output, "{label:<label_width$}")?;
-        for &color in &option.ansi {
-            theme::style(output, fg, color, false)?;
-            output.write_all(b" ")?;
-        }
-        theme::style(output, fg, bg, focused)?;
-        output.write_all(b" ")?;
-    }
-    output.write_all(b"\x1b[0m")
 }

@@ -182,3 +182,7 @@ pub fn detail(
     )?;
     write!(output, "{label:<width$}\x1b[0m")
 }
+
+pub fn position(output: &mut impl Write, row: u16, col: u16) -> io::Result<()> {
+    write!(output, "\x1b[{};{}H", row + 1, col + 1)
+}
