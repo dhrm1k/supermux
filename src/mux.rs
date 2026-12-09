@@ -5,6 +5,7 @@ use crate::{
     layout::{Axis, Layout, Node, PaneId, Rect},
     mouse::{Decoder, Event, Report},
     picker,
+    prompt::BashPrompt,
     render::Renderer,
     terminal::{self, INPUT, RestoreTerminal, Signals},
     theme::{self, Catalog, Theme},
@@ -23,7 +24,8 @@ const PREFIX: u8 = 2;
 const MAX_PANE_INPUT: usize = 128 * 1024;
 const CHILD_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
-pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
+pub fn run(catalog: Catalog, theme_index: usize, bash_prompt: bool) -> io::Result<ExitStatus> {
+    let prompt = bash_prompt.then(BashPrompt::new).transpose()?;
     let signals = Signals::install()?;
     let (raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
@@ -34,6 +36,7 @@ pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
         next_id: 0,
         settings,
         mode: Mode::Normal,
+        prompt,
         rename: String::new(),
         theme: catalog.themes[theme_index].clone(),
         catalog,
@@ -75,6 +78,7 @@ struct Mux {
     next_id: PaneId,
     settings: libc::termios,
     mode: Mode,
+    prompt: Option<BashPrompt>,
     rename: String,
     theme: Theme,
     catalog: Catalog,
@@ -86,7 +90,10 @@ struct Mux {
 
 impl Mux {
     fn spawn(&mut self, area: Rect) -> io::Result<PaneId> {
-        let mut command = crate::shell_command();
+        let mut command = self
+            .prompt
+            .as_ref()
+            .map_or_else(crate::shell_command, BashPrompt::command);
         command.env("TERM", "xterm-256color");
         let (child, master) = terminal::spawn(command, &self.settings, &pty_size(area))?;
         let (rows, cols) = dimensions(area);

@@ -2,6 +2,19 @@
 
 A terminal multiplexer with tabs, split panes, and program activity. Run `cargo run` to start it. Press **Ctrl-O** to open the theme picker.
 
+## Bash prompt
+
+Start dmux with `cargo run -- --prompt` to use the themed Bash prompt in every tab
+and pane. This option starts Bash and loads your usual `~/.bashrc` before setting
+the prompt. The prompt shows your user and host, current directory, Git branch
+or detached commit, and the last command's exit code when it fails.
+
+A Git prompt such as `[main ↑1 +2 ~1 ?3]` shows how far you are ahead
+(`↑`) or behind (`↓`) the upstream branch and counts staged (`+`),
+modified (`~`), untracked (`?`), and conflicted (`!`) entries. The
+`*` marker counts stash entries. The Git section only appears in a worktree. Its colors follow the
+dmux theme you select.
+
 ## Custom themes
 
 Create a TOML file in `~/.config/dmux/themes/`. If you set `XDG_CONFIG_HOME` to an absolute path, use `$XDG_CONFIG_HOME/dmux/themes/` instead.
