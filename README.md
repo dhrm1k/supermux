@@ -4,6 +4,13 @@ A terminal multiplexer with tabs, split panes, and program activity. Run `cargo 
 
 ## Tab labels
 
+The tab bar starts with **❖**, a diamond representing the Super key. It appears
+with a UTF-8 locale on graphical terminals whose fonts include the glyph.
+The Linux virtual console, `TERM=dumb`, an unset `TERM`, and non-UTF-8 locales
+use the text label `supermux`. If your font shows a missing-glyph box, run
+`SUPERMUX_BRAND=text supermux` to use the text label. Narrow windows give
+the space to the tabs.
+
 Each tab shows the icon and name of the program in its focused pane. supermux
 uses a program’s OSC 7501 app ID when available and reads the foreground
 process group on Linux otherwise. For example, opening Neovim changes the
