@@ -66,26 +66,24 @@ impl TabStrip {
         }
         for index in self.tabs() {
             let (name, status) = label_for(index);
-            let marker = if index == active { '>' } else { ' ' };
+            let icon = if index == active { '▣' } else { '▫' };
             let inner = self.chip.saturating_sub(1).max(1);
+            // Count the one-cell icon separately from the ASCII label.
+            let label_width = inner - 1;
             let label = if let Some(name) = name.filter(|_| self.chip >= 16) {
                 let number = index + 1;
                 let badge = status.map(State::badge).unwrap_or(' ');
-                let prefix = format!("{marker}{number} ");
-                let length = inner.saturating_sub(prefix.len() + 2).min(name.len());
+                let prefix = format!(" {number} ");
+                let length = label_width.saturating_sub(prefix.len() + 2).min(name.len());
                 format!("{prefix}{} {badge}", &name[..length])
             } else if self.chip >= 16 {
                 format!(
-                    "{marker}Tab {} {}",
+                    " Tab {} {}",
                     index + 1,
                     status.map(State::label).unwrap_or("")
                 )
             } else {
-                format!(
-                    "{marker}{}{}",
-                    index + 1,
-                    status.map(State::badge).unwrap_or(' ')
-                )
+                format!("{}{}", index + 1, status.map(State::badge).unwrap_or(' '))
             };
             if index == active {
                 theme::style(output, theme.accent_text, theme.accent, true)?;
@@ -97,7 +95,11 @@ impl TabStrip {
                     false,
                 )?;
             }
-            write!(output, "{:<inner$}", &label[..label.len().min(inner)])?;
+            write!(
+                output,
+                "{icon}{:<label_width$}",
+                &label[..label.len().min(label_width)]
+            )?;
             if self.chip > inner {
                 theme::style(output, theme.foreground, theme.bar, false)?;
                 output.write_all(b" ")?;
