@@ -1,4 +1,4 @@
-# Bash reads this file for interactive panes started with dmux --prompt.
+# Bash reads this file for dmux panes using the themed prompt.
 if [[ -r ~/.bashrc ]]; then
     source ~/.bashrc
 fi

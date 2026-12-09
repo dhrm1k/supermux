@@ -30,12 +30,12 @@ fn main() -> ExitCode {
 fn run() -> io::Result<u8> {
     let mut args = env::args_os().skip(1);
     let mut theme = None;
-    let mut bash_prompt = false;
+    let mut bash_prompt = None;
     let command = loop {
         match args.next().as_deref() {
             Some(arg) if arg == "--help" || arg == "-h" => {
                 println!(
-                    "Usage: dmux [--theme NAME] [--prompt] | dmux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\nUse --prompt to start Bash panes with a themed Git prompt.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes.\nCustom themes: $XDG_CONFIG_HOME/dmux/themes/*.toml (default: ~/.config/dmux/themes)."
+                    "Usage: dmux [--theme NAME] [--no-prompt] | dmux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\nPanes use Bash with a themed Git prompt by default.\nUse --no-prompt to open your usual shell instead.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes.\nCustom themes: $XDG_CONFIG_HOME/dmux/themes/*.toml (default: ~/.config/dmux/themes)."
                 );
                 return Ok(0);
             }
@@ -59,8 +59,9 @@ fn run() -> io::Result<u8> {
                     })?;
                 theme = Some(name);
             }
-            Some(arg) if arg == "--prompt" => bash_prompt = true,
-            Some(arg) if arg == "--" && theme.is_none() && !bash_prompt => {
+            Some(arg) if arg == "--prompt" => bash_prompt = Some(true),
+            Some(arg) if arg == "--no-prompt" => bash_prompt = Some(false),
+            Some(arg) if arg == "--" && theme.is_none() && bash_prompt.is_none() => {
                 let program = args.next().ok_or_else(|| {
                     io::Error::new(io::ErrorKind::InvalidInput, "expected a command after --")
                 })?;
@@ -91,7 +92,7 @@ fn run() -> io::Result<u8> {
                 None => catalog.preferred(),
             };
             require_terminal()?;
-            mux::run(catalog, index, bash_prompt)?
+            mux::run(catalog, index, bash_prompt.unwrap_or(true))?
         }
     };
     Ok(status
