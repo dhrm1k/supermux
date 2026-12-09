@@ -18,8 +18,10 @@ pass through to the focused program. Press **Ctrl-G** again to unlock.
 Run `cargo run` to get the segmented Bash prompt in every tab and pane. dmux
 loads your usual `~/.bashrc` before setting the prompt. It shows your user and
 host, current directory, Git branch or detached commit, and the last command's
-exit code when it fails. Use a Powerline-capable terminal font to render the
-arrow separators and branch symbol.
+exit code when it fails. The prompt omits the badge for status 130, which Bash
+commonly returns after **Ctrl-C**. You can still read that status with `echo $?`.
+Use a Powerline-capable terminal font to render the arrow separators and branch
+symbol.
 
 A Git segment such as `main ↑1 +2 ~1 ?3` shows how far you are ahead
 (`↑`) or behind (`↓`) the upstream branch and counts staged (`+`),

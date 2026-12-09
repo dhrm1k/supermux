@@ -76,7 +76,8 @@ __dmux_render_prompt() {
         __dmux_prompt_git="${branch//[[:cntrl:]]/?}$markers"
         __dmux_prompt_segment "$color" ' ${__dmux_prompt_git}'
     fi
-    if (( __dmux_prompt_status )); then
+    # Ctrl-C conventionally returns 130. Keep $? intact and omit its badge.
+    if (( __dmux_prompt_status != 0 && __dmux_prompt_status != 130 )); then
         __dmux_prompt_segment "$__dmux_color_failure" 'exit ${__dmux_prompt_status}'
     fi
     PS1+="\\[\\e[0;38;${previous_color}m\\]"
