@@ -22,12 +22,12 @@ impl TabStrip {
         let digits = count.to_string().len();
         let lead = if width >= 26 { 6 } else { 0 };
         let wide = digits + 15;
-        let compact = digits + 4;
+        let compact = digits + 9;
         let available = width.saturating_sub(lead);
         let chip = if count <= available / wide {
             wide
         } else {
-            compact.min(available)
+            (available / count.max(1)).max(compact).min(available)
         };
         let slots = (available / chip.max(1)).max(1);
         let start = active
@@ -57,7 +57,7 @@ impl TabStrip {
         count: usize,
         active: usize,
         theme: &Theme,
-        label_for: impl Fn(usize) -> (Option<&'a str>, Option<State>),
+        label_for: impl Fn(usize) -> (char, &'a str, Option<State>),
     ) -> io::Result<()> {
         theme::style(output, theme.foreground, theme.bar, false)?;
         if self.lead != 0 {
@@ -65,26 +65,8 @@ impl TabStrip {
             output.write_all(b" dmux ")?;
         }
         for index in self.tabs() {
-            let (name, status) = label_for(index);
-            let icon = if index == active { '▣' } else { '▫' };
+            let (icon, name, status) = label_for(index);
             let inner = self.chip.saturating_sub(1).max(1);
-            // Count the one-cell icon separately from the ASCII label.
-            let label_width = inner - 1;
-            let label = if let Some(name) = name.filter(|_| self.chip >= 16) {
-                let number = index + 1;
-                let badge = status.map(State::badge).unwrap_or(' ');
-                let prefix = format!(" {number} ");
-                let length = label_width.saturating_sub(prefix.len() + 2).min(name.len());
-                format!("{prefix}{} {badge}", &name[..length])
-            } else if self.chip >= 16 {
-                format!(
-                    " Tab {} {}",
-                    index + 1,
-                    status.map(State::label).unwrap_or("")
-                )
-            } else {
-                format!("{}{}", index + 1, status.map(State::badge).unwrap_or(' '))
-            };
             if index == active {
                 theme::style(output, theme.accent_text, theme.accent, true)?;
             } else {
@@ -95,11 +77,24 @@ impl TabStrip {
                     false,
                 )?;
             }
-            write!(
-                output,
-                "{icon}{:<label_width$}",
-                &label[..label.len().min(label_width)]
-            )?;
+            write!(output, "{icon}")?;
+            let mut remaining = inner - 1;
+            let badge = status.filter(|_| remaining >= 3);
+            if badge.is_some() {
+                remaining -= 2;
+            }
+            for ch in format!(" {} {name}", index + 1).chars() {
+                let cells = ch.width().unwrap_or(0);
+                if cells > remaining {
+                    break;
+                }
+                write!(output, "{ch}")?;
+                remaining -= cells;
+            }
+            write!(output, "{:remaining$}", "")?;
+            if let Some(state) = badge {
+                write!(output, " {}", state.badge())?;
+            }
             if self.chip > inner {
                 theme::style(output, theme.foreground, theme.bar, false)?;
                 output.write_all(b" ")?;

@@ -5,6 +5,7 @@ mod layout;
 mod mouse;
 mod mux;
 mod picker;
+mod program;
 mod prompt;
 mod render;
 mod terminal;

@@ -2,6 +2,17 @@
 
 A terminal multiplexer with tabs, split panes, and program activity. Run `cargo run` to start it. Press **Ctrl-O** to open the theme picker.
 
+## Tab labels
+
+Each tab shows the icon and name of the program in its focused pane. dmux
+uses a program’s OSC 7501 app ID when available and reads the foreground
+process group on Linux otherwise. For example, opening Neovim changes the
+shell label to **✎ Neovim**. Returning to Bash restores **⌘ Bash**.
+Activity badges include reports from every pane in the tab.
+
+Press **Ctrl-T**, then **r**, to give a tab a custom name. Its icon still
+follows the focused program. Save an empty name to restore automatic labels.
+
 ## Scrolling a pane
 
 After running `cat file`, use the mouse wheel or a trackpad over the pane to

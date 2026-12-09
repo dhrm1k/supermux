@@ -61,6 +61,7 @@ struct Report {
 struct Record {
     report: Report,
     updated: u64,
+    current: bool,
 }
 
 #[derive(Default)]
@@ -79,6 +80,32 @@ impl Activity {
             .max()
     }
 
+    fn app_for<'a>(&'a self, mut id: &str, current_only: bool) -> Option<&'a str> {
+        loop {
+            if let Some(app) = self
+                .records
+                .get(id)
+                .filter(|record| !current_only || record.current)
+                .and_then(|record| record.report.app.as_deref())
+            {
+                return Some(app);
+            }
+            if id.is_empty() {
+                return None;
+            }
+            id = id.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+
+    pub fn program(&self) -> Option<&str> {
+        self.records
+            .iter()
+            .filter(|(_, record)| record.current)
+            .filter_map(|(id, record)| Some((record.report.state, self.app_for(id, true)?)))
+            .max_by_key(|(state, _)| *state)
+            .map(|(_, app)| app)
+    }
+
     pub fn summary(&self) -> Option<String> {
         let (id, record) = self
             .records
@@ -89,22 +116,8 @@ impl Activity {
         if let Some(progress) = report.progress {
             summary.push_str(&format!(" {progress}%"));
         }
-        let mut parent = id.as_str();
-        let app = loop {
-            if let Some(app) = self
-                .records
-                .get(parent)
-                .and_then(|record| record.report.app.as_deref())
-            {
-                break Some(app);
-            }
-            if parent.is_empty() {
-                break None;
-            }
-            parent = parent.rsplit_once('/').map_or("", |(parent, _)| parent);
-        };
         for text in [
-            app,
+            self.app_for(id, false),
             report.title.as_deref(),
             report.kind.as_deref(),
             report.message.as_deref(),
@@ -181,9 +194,10 @@ impl Activity {
         self.update_clock = self.update_clock.wrapping_add(1);
         if let Some(record) = self.records.get_mut(id) {
             record.updated = self.update_clock;
-            if record.report == report {
+            if record.current && record.report == report {
                 return;
             }
+            record.current = true;
             record.report = report;
         } else {
             if self.records.len() == MAX_RECORDS {
@@ -199,6 +213,7 @@ impl Activity {
                 id.to_owned(),
                 Record {
                     report,
+                    current: true,
                     updated: self.update_clock,
                 },
             );
@@ -257,7 +272,13 @@ impl vt100::Callbacks for Activity {
         match params {
             [b"7501", payload] => self.update(payload),
             [b"133", b"A", ..] => {
-                self.remove(|_, report| matches!(report.state, State::Working | State::Blocked))
+                self.remove(|_, report| {
+                    matches!(report.state, State::Working | State::Blocked | State::Idle)
+                });
+                for record in self.records.values_mut().filter(|record| record.current) {
+                    record.current = false;
+                    self.revision = self.revision.wrapping_add(1);
+                }
             }
             _ => {}
         }
@@ -378,6 +399,23 @@ mod tests {
         assert!(activity.records.contains_key("0"));
         assert_eq!(activity.summary().as_deref(), Some("Blocked"));
         assert_eq!(activity.records.len(), MAX_RECORDS);
+    }
+
+    #[test]
+    fn tab_identity_expires_at_the_prompt_while_completed_badges_survive() {
+        let mut activity = Activity::default();
+        activity.update(b"state=working:app=cargo");
+        activity.update(b"id=test:state=blocked");
+        assert_eq!(activity.program(), Some("cargo"));
+
+        activity.update(b"state=done:app=cargo");
+        let size = NonZeroU16::new(10).unwrap();
+        let mut parser = vt100::Parser::new_with_callbacks(size, size, 0, activity);
+        parser.process(b"\x1b]133;A\x07");
+        assert_eq!(parser.callbacks().program(), None);
+        assert!(parser.callbacks().state() == Some(State::Done));
+        parser.process(b"\x1b]7501;state=done:app=cargo\x07");
+        assert_eq!(parser.callbacks().program(), Some("cargo"));
     }
 
     #[test]

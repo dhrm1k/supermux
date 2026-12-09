@@ -108,6 +108,7 @@ impl Mux {
                     SCROLLBACK_ROWS,
                     Activity::default(),
                 ),
+                foreground: None,
                 pending: VecDeque::new(),
                 hung_up: false,
             },
@@ -487,6 +488,7 @@ impl Mux {
         let mut layout_changed = true;
         let mut redraw = true;
         let mut next_child_check = Instant::now();
+        let mut next_program_check = Instant::now();
 
         loop {
             if let Some(status) = signals.termination() {
@@ -521,6 +523,18 @@ impl Mux {
                 }
                 layout_changed = false;
                 redraw = true;
+            }
+            let now = Instant::now();
+            if now >= next_program_check {
+                next_program_check = now + Duration::from_millis(300);
+                for tab in &self.tabs {
+                    let pane = self.panes.get_mut(&tab.focus).unwrap();
+                    let name = crate::program::foreground(pane.master.as_raw_fd(), pane.child.id());
+                    if pane.foreground != name {
+                        pane.foreground = name;
+                        redraw = true;
+                    }
+                }
             }
             if redraw {
                 self.draw(display.output, area, footer, &layout, &mut renderer)?;
@@ -787,7 +801,22 @@ impl Mux {
                     self.tabs.len(),
                     self.active,
                     theme,
-                    |index| (self.tabs[index].name.as_deref(), self.tab_status(index)),
+                    |index| {
+                        let tab = &self.tabs[index];
+                        let pane = &self.panes[&tab.focus];
+                        let program = pane
+                            .parser
+                            .callbacks()
+                            .program()
+                            .or(pane.foreground.as_deref())
+                            .unwrap_or("Terminal");
+                        let (icon, name) = crate::program::label(program);
+                        (
+                            icon,
+                            tab.name.as_deref().unwrap_or(name),
+                            self.tab_status(index),
+                        )
+                    },
                 )?;
             }
 
@@ -900,6 +929,7 @@ struct Pane {
     parser: vt100::Parser<Activity>,
     pending: VecDeque<u8>,
     hung_up: bool,
+    foreground: Option<String>,
 }
 
 impl Pane {

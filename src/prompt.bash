@@ -38,7 +38,7 @@ __dmux_render_prompt() {
     __dmux_prompt_cwd=${__dmux_prompt_cwd//[[:cntrl:]]/?}
 
     # Keep path and ref names in variables so Bash won't parse them as prompt code.
-    PS1=''
+    PS1='\[\e]133;A\a\]'
     if (( __dmux_show_context )); then
         __dmux_prompt_segment "$__dmux_color_context" '\u@\h'
     fi
