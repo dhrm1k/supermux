@@ -1,0 +1,30 @@
+name: Rust CI
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +stable fmt --all --check
+      - name: Lint all targets
+        run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo +stable test --locked --all-targets
+      - name: Build and package the Linux executable
+        run: |
+          cargo +stable build --release --locked
+          tar -czf dmux-linux-x86_64.tar.gz -C target/release dmux
+      - name: Upload the executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: dmux-linux-x86_64
+          path: dmux-linux-x86_64.tar.gz
+          if-no-files-found: error
