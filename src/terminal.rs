@@ -332,7 +332,7 @@ impl RestoreTerminal {
 
     pub(crate) fn suspend(&self) -> io::Result<()> {
         Self::set(&self.0)?;
-        // SIGTSTP has a handler in dmux. SIGSTOP guarantees we stop only after
+        // SIGTSTP has a handler in supermux. SIGSTOP guarantees we stop only after
         // restoring the tty and that SIGCONT resumes at the next statement.
         unsafe { check(libc::kill(libc::getpid(), libc::SIGSTOP))? };
         self.apply_raw()

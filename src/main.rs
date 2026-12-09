@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
-            eprintln!("dmux: {error}");
+            eprintln!("supermux: {error}");
             ExitCode::FAILURE
         }
     }
@@ -35,7 +35,7 @@ fn run() -> io::Result<u8> {
         match args.next().as_deref() {
             Some(arg) if arg == "--help" || arg == "-h" => {
                 println!(
-                    "Usage: dmux [--theme NAME] | dmux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\nPanes use Bash with the themed Git prompt.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes.\nCustom themes: $XDG_CONFIG_HOME/dmux/themes/*.toml (default: ~/.config/dmux/themes)."
+                    "Usage: supermux [--theme NAME] | supermux -- COMMAND [ARG...]\n\nRun a multiplexer, or run a standalone PTY command with --.\nPanes use Bash with the themed Git prompt.\n\nCtrl-P opens Pane mode. Use n to split, r/d to split right/down,\n  arrows or h/j/k/l to focus, f to zoom, and x to close.\nCtrl-T opens Tab mode. Use n to create, arrows or h/l to switch,\n  1-9 to jump, r to rename, and x to close.\nCtrl-G locks or unlocks shortcuts. Alt-N splits from Normal mode.\nCtrl-B opens the original shortcuts, including a for activity.\nCtrl-O opens the theme picker. Use --list-themes to list the palettes.\nCustom themes: $XDG_CONFIG_HOME/supermux/themes/*.toml (default: ~/.config/supermux/themes)."
                 );
                 return Ok(0);
             }
@@ -70,7 +70,7 @@ fn run() -> io::Result<u8> {
             Some(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "unexpected argument (see dmux --help)",
+                    "unexpected argument (see supermux --help)",
                 ));
             }
             None => break None,
@@ -125,5 +125,5 @@ fn report_warning(warning: &str) {
             }
         })
         .collect::<String>();
-    eprintln!("dmux: {readable}");
+    eprintln!("supermux: {readable}");
 }

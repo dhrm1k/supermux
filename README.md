@@ -1,10 +1,10 @@
-# dmux
+# supermux
 
 A terminal multiplexer with tabs, split panes, and program activity. Run `cargo run` to start it. Press **Ctrl-O** to open the theme picker.
 
 ## Tab labels
 
-Each tab shows the icon and name of the program in its focused pane. dmux
+Each tab shows the icon and name of the program in its focused pane. supermux
 uses a program’s OSC 7501 app ID when available and reads the foreground
 process group on Linux otherwise. For example, opening Neovim changes the
 shell label to **✎ Neovim**. Returning to Bash restores **⌘ Bash**.
@@ -26,7 +26,7 @@ pass through to the focused program. Press **Ctrl-G** again to unlock.
 
 ## Bash prompt
 
-Run `cargo run` to get the segmented Bash prompt in every tab and pane. dmux
+Run `cargo run` to get the segmented Bash prompt in every tab and pane. supermux
 loads your usual `~/.bashrc` before setting the prompt. It shows your user and
 host, current directory, Git branch or detached commit, and the last command's
 exit code when it fails. The prompt omits the badge for status 130, which Bash
@@ -39,12 +39,12 @@ A Git segment such as `main ↑1 +2 ~1 ?3` shows how far you are ahead
 modified (`~`), untracked (`?`), and conflicted (`!`) entries. The
 `*` marker counts stash entries. The Git segment only appears in a worktree. Green means clean, amber means
 there are changes, and red means there are conflicts. Segment colors follow
-the dmux theme you select.
+the supermux theme you select.
 
 ### Prompt colors
 
-Create `~/.config/dmux/prompt.toml`. If you set `XDG_CONFIG_HOME` to an absolute
-path, use `$XDG_CONFIG_HOME/dmux/prompt.toml` instead.
+Create `~/.config/supermux/prompt.toml`. If you set `XDG_CONFIG_HOME` to an absolute
+path, use `$XDG_CONFIG_HOME/supermux/prompt.toml` instead.
 
 ```toml
 show_context = false # Hide the user@host segment
@@ -59,12 +59,16 @@ failure = "#F28491"
 The `[colors]` table also accepts `context`, `git_conflict`, and `text`.
 Segment color settings set the background of their block and its outgoing
 separator. If you leave out `text`, the pane background supplies the prompt ink.
-Any segment color you omit follows the current dmux theme. Restart dmux after
+Any segment color you omit follows the current supermux theme. Restart supermux after
 editing the file to apply your overrides.
+
+Existing `dmux` configurations also work. Supermux reads your previous prompt
+settings, saved theme, and custom themes. Files in the `supermux` configuration
+directory take precedence, and new theme selections are saved there.
 
 ## Custom themes
 
-Create a TOML file in `~/.config/dmux/themes/`. If you set `XDG_CONFIG_HOME` to an absolute path, use `$XDG_CONFIG_HOME/dmux/themes/` instead.
+Create a TOML file in `~/.config/supermux/themes/`. If you set `XDG_CONFIG_HOME` to an absolute path, use `$XDG_CONFIG_HOME/supermux/themes/` instead.
 
 Save this example as `mint-dusk.toml`.
 
@@ -97,9 +101,9 @@ The filename without `.toml` is the theme ID. Use lowercase letters, digits, hyp
 
 Write color values as quoted `"#RRGGBB"` strings. Set `glow = "none"` for solid dividers.
 
-Open or reopen the picker with **Ctrl-O** to load new or edited files. Use the arrows to preview a theme, **Enter** to save it, and **Esc** to return to the applied theme. Run `dmux --list-themes` to list available IDs and see errors in any skipped files. Use `dmux --theme mint-dusk` to choose a theme for one launch.
+Open or reopen the picker with **Ctrl-O** to load new or edited files. Use the arrows to preview a theme, **Enter** to save it, and **Esc** to return to the applied theme. Run `supermux --list-themes` to list available IDs and see errors in any skipped files. Use `supermux --theme mint-dusk` to choose a theme for one launch.
 
 ## Terminal compatibility
 
 Program activity accepts OSC 7501 reports with a payload of up to 1019 bytes.
-dmux ignores longer reports to keep escape-sequence buffering bounded.
+supermux ignores longer reports to keep escape-sequence buffering bounded.

@@ -840,7 +840,7 @@ impl Mux {
                     format!("Tab name: {}_", self.rename)
                 } else if self.mode == Mode::Theme && !self.catalog.warnings.is_empty() {
                     format!(
-                        "{} theme load warning(s) / run dmux --list-themes for details",
+                        "{} theme load warning(s) / run supermux --list-themes for details",
                         self.catalog.warnings.len()
                     )
                 } else {

@@ -21,10 +21,10 @@ jobs:
       - name: Build and package the Linux executable
         run: |
           cargo +stable build --release --locked
-          tar -czf dmux-linux-x86_64.tar.gz -C target/release dmux
+          tar -czf supermux-linux-x86_64.tar.gz -C target/release supermux
       - name: Upload the executable
         uses: actions/upload-artifact@v7
         with:
-          name: dmux-linux-x86_64
-          path: dmux-linux-x86_64.tar.gz
+          name: supermux-linux-x86_64
+          path: supermux-linux-x86_64.tar.gz
           if-no-files-found: error

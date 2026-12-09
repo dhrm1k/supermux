@@ -10,6 +10,8 @@ use std::{
 
 use unicode_width::UnicodeWidthChar;
 
+const BRAND: &str = " supermux ";
+
 pub struct TabStrip {
     start: usize,
     end: usize,
@@ -20,7 +22,11 @@ pub struct TabStrip {
 impl TabStrip {
     pub fn new(width: usize, count: usize, active: usize) -> Self {
         let digits = count.to_string().len();
-        let lead = if width >= 26 { 6 } else { 0 };
+        let lead = if width >= BRAND.len() + 20 {
+            BRAND.len()
+        } else {
+            0
+        };
         let wide = digits + 15;
         let compact = digits + 9;
         let available = width.saturating_sub(lead);
@@ -62,7 +68,7 @@ impl TabStrip {
         theme::style(output, theme.foreground, theme.bar, false)?;
         if self.lead != 0 {
             theme::style(output, theme.accent, theme.bar, true)?;
-            output.write_all(b" dmux ")?;
+            output.write_all(BRAND.as_bytes())?;
         }
         for index in self.tabs() {
             let (icon, name, status) = label_for(index);

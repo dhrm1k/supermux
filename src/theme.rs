@@ -203,6 +203,7 @@ impl Catalog {
             warnings: Vec::new(),
         };
         if let Some(dir) = config_dir() {
+            catalog.read_directory(&dir.with_file_name("dmux").join("themes"));
             catalog.read_directory(&dir.join("themes"));
         }
         catalog
@@ -233,7 +234,10 @@ impl Catalog {
                 continue;
             }
             match read_theme(&path) {
-                Ok(theme) => self.themes.push(theme),
+                Ok(theme) => match self.find(&theme.name) {
+                    Some(index) => self.themes[index] = theme,
+                    None => self.themes.push(theme),
+                },
                 Err(error) => self.warnings.push(format!("{path:?}: {error}")),
             }
         }
@@ -253,23 +257,22 @@ impl Catalog {
     }
 
     pub fn preferred(&self) -> usize {
-        let Some(dir) = config_dir() else {
+        let Some(path) = config_file("theme") else {
             return 0;
         };
-        let path = dir.join("theme");
         match fs::read_to_string(&path) {
             Ok(name) => {
                 if let Some(index) = self.find(name.trim()) {
                     return index;
                 }
                 eprintln!(
-                    "dmux: saved theme {:?} is unavailable. Using lagoon.",
+                    "supermux: saved theme {:?} is unavailable. Using lagoon.",
                     name.trim()
                 );
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                eprintln!("dmux: cannot read saved theme at {path:?}: {error}. Using lagoon.")
+                eprintln!("supermux: cannot read saved theme at {path:?}: {error}. Using lagoon.")
             }
         }
         0
@@ -401,7 +404,19 @@ pub fn save(theme: &Theme) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_file(name: &str) -> Option<PathBuf> {
+    let dir = config_dir()?;
+    let preferred = dir.join(name);
+    if matches!(preferred.try_exists(), Ok(false)) {
+        let legacy = dir.with_file_name("dmux").join(name);
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+    }
+    Some(preferred)
+}
+
+fn config_dir() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -411,7 +426,7 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join(".config"))
         })
-        .map(|path| path.join("dmux"))
+        .map(|path| path.join("supermux"))
 }
 
 pub fn rgb(output: &mut impl Write, base: u8, value: Rgb) -> io::Result<()> {

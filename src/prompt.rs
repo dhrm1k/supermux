@@ -45,7 +45,7 @@ struct PromptColors {
 
 impl PromptConfig {
     fn load() -> Self {
-        let Some(path) = theme::config_dir().map(|dir| dir.join("prompt.toml")) else {
+        let Some(path) = theme::config_file("prompt.toml") else {
             return Self::default();
         };
         match fs::read_to_string(&path) {
@@ -64,7 +64,7 @@ impl PromptConfig {
         // Only numeric, validated settings are written into the generated Bash file.
         writeln!(
             file,
-            "__dmux_show_context={}",
+            "__supermux_show_context={}",
             u8::from(self.show_context.unwrap_or(true))
         )?;
         for (segment, custom, ansi) in [
@@ -75,14 +75,14 @@ impl PromptConfig {
             ("git_conflict", colors.git_conflict, 9),
             ("failure", colors.failure, 9),
         ] {
-            write!(file, "__dmux_color_{segment}='")?;
+            write!(file, "__supermux_color_{segment}='")?;
             match custom {
                 Some(color) => theme::rgb_parameters(file, color.0)?,
                 None => write!(file, "5;{ansi}")?,
             }
             writeln!(file, "'")?;
         }
-        write!(file, "__dmux_color_text='")?;
+        write!(file, "__supermux_color_text='")?;
         if let Some(color) = colors.text {
             theme::rgb_parameters(file, color.0)?;
         }
