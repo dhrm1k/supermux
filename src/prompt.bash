@@ -8,9 +8,20 @@ __dmux_capture_prompt_status() {
     return "$__dmux_prompt_status"
 }
 
+__dmux_prompt_segment() {
+    local next_color=$1 label=$2
+    if [[ -n $previous_color ]]; then
+        PS1+="\\[\\e[0;${previous_color};$(( next_color + 10 ))m\\]"
+    fi
+    # Reverse video uses the pane background as ink, including in light themes.
+    PS1+="\\[\\e[0;7;${next_color}m\\] $label "
+    previous_color=$next_color
+}
+
 __dmux_render_prompt() {
     local record branch='' oid='' ahead=+0 behind=-0 stashed=0
     local staged=0 modified=0 untracked=0 conflicts=0 markers='' color=92
+    local previous_color=''
 
     __dmux_prompt_cwd=$PWD
     if [[ -n ${HOME:-} ]]; then
@@ -23,7 +34,9 @@ __dmux_render_prompt() {
     __dmux_prompt_cwd=${__dmux_prompt_cwd//[[:cntrl:]]/?}
 
     # Keep path and ref names in variables so Bash won't parse them as prompt code.
-    PS1='\[\e[90m\]\u@\h\[\e[0m\] \[\e[96m\]${__dmux_prompt_cwd}\[\e[0m\]'
+    PS1=''
+    __dmux_prompt_segment 90 '\u@\h'
+    __dmux_prompt_segment 94 '${__dmux_prompt_cwd}'
     while IFS= read -r -d '' record; do
         case $record in
             '# branch.head '*) branch=${record#\# branch.head } ;;
@@ -54,13 +67,14 @@ __dmux_render_prompt() {
         if (( untracked )); then markers+=" ?$untracked"; fi
         if (( conflicts )); then markers+=" !$conflicts"; fi
         if [[ $stashed != 0 ]]; then markers+=" *$stashed"; fi
-        __dmux_prompt_git="[${branch//[[:cntrl:]]/?}$markers]"
-        PS1+=' \[\e['"$color"'m\]${__dmux_prompt_git}\[\e[0m\]'
+        __dmux_prompt_git="${branch//[[:cntrl:]]/?}$markers"
+        __dmux_prompt_segment "$color" ' ${__dmux_prompt_git}'
     fi
     if (( __dmux_prompt_status )); then
-        PS1+=' \[\e[91m\]exit ${__dmux_prompt_status}\[\e[0m\]'
+        __dmux_prompt_segment 91 'exit ${__dmux_prompt_status}'
     fi
-    PS1+=' \$ '
+    PS1+="\\[\\e[0;${previous_color}m\\]"
+    PS1+='\[\e[0m\] \$ '
     return "$__dmux_prompt_status"
 }
 

@@ -4,16 +4,18 @@ A terminal multiplexer with tabs, split panes, and program activity. Run `cargo 
 
 ## Bash prompt
 
-Run `cargo run` to get the themed Bash prompt in every tab and pane. dmux loads
-your usual `~/.bashrc` before setting the prompt. It shows your user and host,
-current directory, Git branch or detached commit, and the last command's exit
-code when it fails.
+Run `cargo run` to get the segmented Bash prompt in every tab and pane. dmux
+loads your usual `~/.bashrc` before setting the prompt. It shows your user and
+host, current directory, Git branch or detached commit, and the last command's
+exit code when it fails. Use a Powerline-capable terminal font to render the
+arrow separators and branch symbol.
 
-A Git prompt such as `[main ↑1 +2 ~1 ?3]` shows how far you are ahead
+A Git segment such as `main ↑1 +2 ~1 ?3` shows how far you are ahead
 (`↑`) or behind (`↓`) the upstream branch and counts staged (`+`),
 modified (`~`), untracked (`?`), and conflicted (`!`) entries. The
-`*` marker counts stash entries. The Git section only appears in a worktree. Its colors follow the
-dmux theme you select.
+`*` marker counts stash entries. The Git segment only appears in a worktree. Green means clean, amber means
+there are changes, and red means there are conflicts. Segment colors follow
+the dmux theme you select.
 
 ## Custom themes
 
