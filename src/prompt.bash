@@ -11,16 +11,20 @@ __dmux_capture_prompt_status() {
 __dmux_prompt_segment() {
     local next_color=$1 label=$2
     if [[ -n $previous_color ]]; then
-        PS1+="\\[\\e[0;${previous_color};$(( next_color + 10 ))m\\]"
+        PS1+="\\[\\e[0;38;${previous_color};48;${next_color}m\\]"
     fi
-    # Reverse video uses the pane background as ink, including in light themes.
-    PS1+="\\[\\e[0;7;${next_color}m\\] $label "
+    if [[ -n $__dmux_color_text ]]; then
+        PS1+="\\[\\e[0;38;${__dmux_color_text};48;${next_color}m\\] $label "
+    else
+        # Reverse video uses the pane background as ink, including in light themes.
+        PS1+="\\[\\e[0;7;38;${next_color}m\\] $label "
+    fi
     previous_color=$next_color
 }
 
 __dmux_render_prompt() {
     local record branch='' oid='' ahead=+0 behind=-0 stashed=0
-    local staged=0 modified=0 untracked=0 conflicts=0 markers='' color=92
+    local staged=0 modified=0 untracked=0 conflicts=0 markers='' color=$__dmux_color_git_clean
     local previous_color=''
 
     __dmux_prompt_cwd=$PWD
@@ -35,8 +39,10 @@ __dmux_render_prompt() {
 
     # Keep path and ref names in variables so Bash won't parse them as prompt code.
     PS1=''
-    __dmux_prompt_segment 90 '\u@\h'
-    __dmux_prompt_segment 94 '${__dmux_prompt_cwd}'
+    if (( __dmux_show_context )); then
+        __dmux_prompt_segment "$__dmux_color_context" '\u@\h'
+    fi
+    __dmux_prompt_segment "$__dmux_color_directory" '${__dmux_prompt_cwd}'
     while IFS= read -r -d '' record; do
         case $record in
             '# branch.head '*) branch=${record#\# branch.head } ;;
@@ -58,8 +64,8 @@ __dmux_render_prompt() {
 
     if [[ -n $branch ]]; then
         if [[ $branch == '(detached)' ]]; then branch="HEAD@${oid:0:8}"; fi
-        if (( staged || modified || untracked || conflicts )); then color=93; fi
-        if (( conflicts )); then color=91; fi
+        if (( staged || modified || untracked || conflicts )); then color=$__dmux_color_git_dirty; fi
+        if (( conflicts )); then color=$__dmux_color_git_conflict; fi
         if [[ $ahead != +0 ]]; then markers+=" ↑${ahead#+}"; fi
         if [[ $behind != -0 ]]; then markers+=" ↓${behind#-}"; fi
         if (( staged )); then markers+=" +$staged"; fi
@@ -71,9 +77,9 @@ __dmux_render_prompt() {
         __dmux_prompt_segment "$color" ' ${__dmux_prompt_git}'
     fi
     if (( __dmux_prompt_status )); then
-        __dmux_prompt_segment 91 'exit ${__dmux_prompt_status}'
+        __dmux_prompt_segment "$__dmux_color_failure" 'exit ${__dmux_prompt_status}'
     fi
-    PS1+="\\[\\e[0;${previous_color}m\\]"
+    PS1+="\\[\\e[0;38;${previous_color}m\\]"
     PS1+='\[\e[0m\] \$ '
     return "$__dmux_prompt_status"
 }

@@ -109,16 +109,20 @@ fn require_terminal() -> io::Result<()> {
 
 fn report_theme_warnings(catalog: &theme::Catalog) {
     for warning in &catalog.warnings {
-        let readable = warning
-            .chars()
-            .map(|ch| {
-                if ch.is_control() && !matches!(ch, '\n' | '\t') {
-                    '�'
-                } else {
-                    ch
-                }
-            })
-            .collect::<String>();
-        eprintln!("dmux: {readable}");
+        report_warning(warning);
     }
+}
+
+fn report_warning(warning: &str) {
+    let readable = warning
+        .chars()
+        .map(|ch| {
+            if ch.is_control() && !matches!(ch, '\n' | '\t') {
+                '�'
+            } else {
+                ch
+            }
+        })
+        .collect::<String>();
+    eprintln!("dmux: {readable}");
 }

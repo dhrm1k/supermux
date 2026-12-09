@@ -305,7 +305,7 @@ struct StatusColors {
 
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-struct Color(Rgb);
+pub(crate) struct Color(pub Rgb);
 
 impl TryFrom<String> for Color {
     type Error = &'static str;
@@ -401,7 +401,7 @@ pub fn save(theme: &Theme) -> io::Result<()> {
     Ok(())
 }
 
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -415,9 +415,14 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 pub fn rgb(output: &mut impl Write, base: u8, value: Rgb) -> io::Result<()> {
+    write!(output, ";{base};")?;
+    rgb_parameters(output, value)
+}
+
+pub(crate) fn rgb_parameters(output: &mut impl Write, value: Rgb) -> io::Result<()> {
     write!(
         output,
-        ";{base};2;{};{};{}",
+        "2;{};{};{}",
         value >> 16,
         (value >> 8) & 255,
         value & 255

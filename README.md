@@ -17,6 +17,27 @@ modified (`~`), untracked (`?`), and conflicted (`!`) entries. The
 there are changes, and red means there are conflicts. Segment colors follow
 the dmux theme you select.
 
+### Prompt colors
+
+Create `~/.config/dmux/prompt.toml`. If you set `XDG_CONFIG_HOME` to an absolute
+path, use `$XDG_CONFIG_HOME/dmux/prompt.toml` instead.
+
+```toml
+show_context = false # Hide the user@host segment
+
+[colors]
+directory = "#4CAED1"
+git_clean = "#75CEA0"
+git_dirty = "#F2BD69"
+failure = "#F28491"
+```
+
+The `[colors]` table also accepts `context`, `git_conflict`, and `text`.
+Segment color settings set the background of their block and its outgoing
+separator. If you leave out `text`, the pane background supplies the prompt ink.
+Any segment color you omit follows the current dmux theme. Restart dmux after
+editing the file to apply your overrides.
+
 ## Custom themes
 
 Create a TOML file in `~/.config/dmux/themes/`. If you set `XDG_CONFIG_HOME` to an absolute path, use `$XDG_CONFIG_HOME/dmux/themes/` instead.
