@@ -38,6 +38,7 @@ impl Mode {
                 ("r/d", "Right/down"),
                 ("hjkl", "Focus"),
                 ("p", "Cycle"),
+                ("PgUp/Dn", "Scroll"),
                 ("f", "Zoom"),
                 ("x", "Close"),
                 ("Esc", "Done"),

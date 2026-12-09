@@ -21,6 +21,7 @@ use std::{
 };
 
 const PREFIX: u8 = 2;
+const SCROLLBACK_ROWS: usize = 2000;
 const MAX_PANE_INPUT: usize = 128 * 1024;
 const CHILD_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -101,7 +102,12 @@ impl Mux {
             Pane {
                 master,
                 child,
-                parser: vt100::Parser::new_with_callbacks(rows, cols, 0, Activity::default()),
+                parser: vt100::Parser::new_with_callbacks(
+                    rows,
+                    cols,
+                    SCROLLBACK_ROWS,
+                    Activity::default(),
+                ),
                 pending: VecDeque::new(),
                 hung_up: false,
             },
@@ -195,7 +201,13 @@ impl Mux {
     }
 
     fn send(&mut self, bytes: &[u8]) -> bool {
-        self.send_to(self.tabs[self.active].focus, bytes)
+        let id = self.tabs[self.active].focus;
+        let screen = self.panes.get_mut(&id).unwrap().parser.screen_mut();
+        let scrolled = screen.scrollback() != 0;
+        if scrolled {
+            screen.set_scrollback(0);
+        }
+        self.send_to(id, bytes) || scrolled
     }
 
     fn send_to(&mut self, id: PaneId, bytes: &[u8]) -> bool {
@@ -331,6 +343,11 @@ impl Mux {
             return true;
         }
 
+        if self.mode == Mode::Pane && matches!(bytes, b"\x1b[5~" | b"\x1b[6~") {
+            let pane = self.panes.get_mut(&self.tabs[self.active].focus).unwrap();
+            let rows = usize::from(pane.parser.screen().size().0.get());
+            return pane.scroll(bytes == b"\x1b[5~", rows);
+        }
         if let Some(direction) = Direction::parse(bytes) {
             match self.mode {
                 Mode::Pane => {
@@ -669,6 +686,14 @@ impl Mux {
         }) else {
             return false;
         };
+        if let Some(up) = report.wheel_up()
+            && (self.mode != Mode::Locked || tab.focus == *id)
+        {
+            let pane = self.panes.get_mut(id).unwrap();
+            if pane.parser.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None {
+                return pane.scroll(up, 3);
+            }
+        }
         let changed = tab.focus != *id && clickable;
         if changed {
             tab.focus = *id;
@@ -847,11 +872,13 @@ impl Mux {
                 b"\x1b[?2004l"
             })?;
             crate::mouse::tracking(frame, screen.mouse_protocol_mode())?;
-            frame.write_all(if !screen.hide_cursor() && !overlay {
-                b"\x1b[?25h"
-            } else {
-                b"\x1b[?25l"
-            })?;
+            frame.write_all(
+                if screen.scrollback() == 0 && !screen.hide_cursor() && !overlay {
+                    b"\x1b[?25h"
+                } else {
+                    b"\x1b[?25l"
+                },
+            )?;
             Ok(())
         })
     }
@@ -876,6 +903,18 @@ struct Pane {
 }
 
 impl Pane {
+    fn scroll(&mut self, up: bool, rows: usize) -> bool {
+        let screen = self.parser.screen_mut();
+        let previous = screen.scrollback();
+        let offset = if up {
+            previous.saturating_add(rows)
+        } else {
+            previous.saturating_sub(rows)
+        };
+        screen.set_scrollback(offset);
+        previous != screen.scrollback()
+    }
+
     fn resize(&mut self, area: Rect) -> io::Result<()> {
         let (rows, cols) = dimensions(area);
         if self.parser.screen().size() != (rows, cols) {

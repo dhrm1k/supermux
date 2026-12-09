@@ -2,6 +2,17 @@
 
 A terminal multiplexer with tabs, split panes, and program activity. Run `cargo run` to start it. Press **Ctrl-O** to open the theme picker.
 
+## Scrolling a pane
+
+After running `cat file`, use the mouse wheel or a trackpad over the pane to
+read earlier output. Each pane keeps up to 2,000 rows of history. For keyboard
+scrolling, press **Ctrl-P**, then **Page Up** or **Page Down**. Press **Esc** to
+leave Pane mode. Typing into a pane returns it to the live prompt. Programs
+that request mouse input receive wheel events in the focused pane.
+
+**Ctrl-G** toggles Lock. In Lock mode, keyboard shortcuts such as **Ctrl-P**
+pass through to the focused program. Press **Ctrl-G** again to unlock.
+
 ## Bash prompt
 
 Run `cargo run` to get the segmented Bash prompt in every tab and pane. dmux

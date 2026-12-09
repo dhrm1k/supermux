@@ -13,11 +13,16 @@ use std::{
 pub struct Renderer {
     view: Option<View>,
     dirty_panes: Vec<PaneId>,
-    pane_rows: BTreeMap<PaneId, Vec<Vec<u8>>>,
+    pane_rows: BTreeMap<PaneId, PaneRows>,
     chrome: Vec<u8>,
     cursor: Vec<u8>,
     scratch: Vec<u8>,
     frame: Vec<u8>,
+}
+
+struct PaneRows {
+    scrollback: usize,
+    rows: Vec<Vec<u8>>,
 }
 
 struct View {
@@ -80,17 +85,18 @@ impl Renderer {
         theme: &Theme,
         full: bool,
     ) -> io::Result<()> {
-        if !full && !self.dirty_panes.contains(&id) {
+        let previous = self.pane_rows.entry(id).or_insert_with(|| PaneRows {
+            scrollback: 0,
+            rows: vec![Vec::new(); area.rows.into()],
+        });
+        if !full && !self.dirty_panes.contains(&id) && previous.scrollback == screen.scrollback() {
             return Ok(());
         }
-        let previous = self
-            .pane_rows
-            .entry(id)
-            .or_insert_with(|| vec![Vec::new(); area.rows.into()]);
+        previous.scrollback = screen.scrollback();
         for row in 0..area.rows {
             self.scratch.clear();
             draw_row(&mut self.scratch, screen, row, area.cols, theme)?;
-            let cached = &mut previous[usize::from(row)];
+            let cached = &mut previous.rows[usize::from(row)];
             if full || self.scratch != *cached {
                 position(&mut self.frame, area.row + row, area.col)?;
                 self.frame.extend_from_slice(&self.scratch);
@@ -303,6 +309,30 @@ mod tests {
         assert!(delta.contains("\x1b[3;1H"));
         assert!(delta.contains("            "));
         assert!(!delta.contains("界"));
+    }
+
+    #[test]
+    fn changing_scrollback_repaints_without_new_pty_output() {
+        let mut renderer = Renderer::default();
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(AREA.rows).unwrap(),
+            NonZeroU16::new(AREA.cols).unwrap(),
+            10,
+        );
+        parser.process(b"first\r\nsecond\r\nthird\r\nfourth");
+        let theme = theme();
+        render(&mut renderer, &parser, &theme, false);
+
+        for (offset, expected) in [(1, "first"), (0, "fourth")] {
+            renderer.start(AREA, 2, &Node::Pane(0).arrange(AREA, 0), &theme, false);
+            parser.screen_mut().set_scrollback(offset);
+            renderer
+                .pane(0, parser.screen(), AREA, &theme, false)
+                .unwrap();
+            let mut output = Vec::new();
+            renderer.finish(&mut output, |_| Ok(())).unwrap();
+            assert!(String::from_utf8(output).unwrap().contains(expected));
+        }
     }
 
     #[test]

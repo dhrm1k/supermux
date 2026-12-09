@@ -96,6 +96,14 @@ pub struct Report {
 }
 
 impl Report {
+    pub fn wheel_up(&self) -> Option<bool> {
+        match (self.button & !28, self.released) {
+            (64, false) => Some(true),
+            (65, false) => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn primary_press(&self) -> bool {
         // Shift, Alt and Control do not change which button was pressed.
         self.button & !28 == 0 && !self.released
