@@ -4,50 +4,32 @@ use crate::{
     theme::{self, Theme},
 };
 use std::{
-    env,
     io::{self, Write},
     ops::Range,
 };
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
-pub fn terminal_brand() -> &'static str {
-    let term = env::var("TERM").unwrap_or_default();
-    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .into_iter()
-        .find_map(|key| env::var(key).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_default();
-    let locale = locale.split('@').next().unwrap_or_default();
-    let encoding = locale.rsplit('.').next().unwrap_or_default();
-    let utf8 = encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8");
-    if utf8
-        && !matches!(term.as_str(), "" | "dumb" | "linux")
-        && env::var("SUPERMUX_BRAND").as_deref() != Ok("text")
-    {
-        " ❖ "
-    } else {
-        " supermux "
-    }
-}
+const BRAND: &str = " supermux ";
 
 pub struct TabStrip {
     start: usize,
     end: usize,
     chip: usize,
-    brand: &'static str,
+    lead: usize,
 }
 
 impl TabStrip {
-    pub fn new(width: usize, count: usize, active: usize, brand: &'static str) -> Self {
+    pub fn new(width: usize, count: usize, active: usize) -> Self {
         let digits = count.to_string().len();
-        let brand = if width >= brand.width() + 20 {
-            brand
+        let lead = if width >= BRAND.len() + 20 {
+            BRAND.len()
         } else {
-            ""
+            0
         };
         let wide = digits + 15;
         let compact = digits + 9;
-        let available = width.saturating_sub(brand.width());
+        let available = width.saturating_sub(lead);
         let chip = if count <= available / wide {
             wide
         } else {
@@ -61,7 +43,7 @@ impl TabStrip {
             start,
             end: (start + slots).min(count),
             chip,
-            brand,
+            lead,
         }
     }
 
@@ -70,7 +52,7 @@ impl TabStrip {
     }
 
     pub fn tab_at(&self, column: usize) -> Option<usize> {
-        let index = self.start + column.checked_sub(self.brand.width())? / self.chip.max(1);
+        let index = self.start + column.checked_sub(self.lead)? / self.chip.max(1);
         (index < self.end).then_some(index)
     }
 
@@ -84,9 +66,9 @@ impl TabStrip {
         label_for: impl Fn(usize) -> (char, &'a str, Option<State>),
     ) -> io::Result<()> {
         theme::style(output, theme.foreground, theme.bar, false)?;
-        if !self.brand.is_empty() {
+        if self.lead != 0 {
             theme::style(output, theme.accent, theme.bar, true)?;
-            output.write_all(self.brand.as_bytes())?;
+            output.write_all(BRAND.as_bytes())?;
         }
         for index in self.tabs() {
             let (icon, name, status) = label_for(index);
@@ -124,7 +106,7 @@ impl TabStrip {
                 output.write_all(b" ")?;
             }
         }
-        let used = self.brand.width() + self.tabs().len() * self.chip;
+        let used = self.lead + self.tabs().len() * self.chip;
         let available = width.saturating_sub(used);
         let counter = if self.tabs().len() < count {
             format!("{}/{}", active + 1, count)

@@ -31,7 +31,6 @@ pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
     let (raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
     let mut mux = Mux {
-        brand: chrome::terminal_brand(),
         tabs: Vec::new(),
         panes: BTreeMap::new(),
         active: 0,
@@ -74,7 +73,6 @@ impl Tab {
 }
 
 struct Mux {
-    brand: &'static str,
     tabs: Vec<Tab>,
     panes: BTreeMap<PaneId, Pane>,
     active: usize,
@@ -684,8 +682,7 @@ impl Mux {
         if area.row != 0 && row == 0 {
             if clickable
                 && let Some(tab) =
-                    TabStrip::new(area.cols.into(), self.tabs.len(), self.active, self.brand)
-                        .tab_at(col.into())
+                    TabStrip::new(area.cols.into(), self.tabs.len(), self.active).tab_at(col.into())
             {
                 self.active = tab;
                 self.mode = Mode::Normal;
@@ -798,7 +795,7 @@ impl Mux {
         renderer.chrome(full, overlay, |frame| {
             if area.row != 0 {
                 position(frame, 0, 0)?;
-                TabStrip::new(area.cols.into(), self.tabs.len(), self.active, self.brand).draw(
+                TabStrip::new(area.cols.into(), self.tabs.len(), self.active).draw(
                     frame,
                     area.cols.into(),
                     self.tabs.len(),
