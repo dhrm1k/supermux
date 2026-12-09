@@ -7,8 +7,7 @@ A terminal multiplexer with tabs, split panes, and program activity. Run `cargo 
 Run `cargo run` to get the themed Bash prompt in every tab and pane. dmux loads
 your usual `~/.bashrc` before setting the prompt. It shows your user and host,
 current directory, Git branch or detached commit, and the last command's exit
-code when it fails. Use `cargo run -- --no-prompt` to start your usual shell and
-use its own prompt.
+code when it fails.
 
 A Git prompt such as `[main ↑1 +2 ~1 ?3]` shows how far you are ahead
 (`↑`) or behind (`↓`) the upstream branch and counts staged (`+`),

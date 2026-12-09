@@ -24,8 +24,8 @@ const PREFIX: u8 = 2;
 const MAX_PANE_INPUT: usize = 128 * 1024;
 const CHILD_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
-pub fn run(catalog: Catalog, theme_index: usize, bash_prompt: bool) -> io::Result<ExitStatus> {
-    let prompt = bash_prompt.then(BashPrompt::new).transpose()?;
+pub fn run(catalog: Catalog, theme_index: usize) -> io::Result<ExitStatus> {
+    let prompt = BashPrompt::new()?;
     let signals = Signals::install()?;
     let (raw, settings) = terminal::raw_input()?;
     let (area, footer) = pane_area(terminal::window_size()?);
@@ -78,7 +78,7 @@ struct Mux {
     next_id: PaneId,
     settings: libc::termios,
     mode: Mode,
-    prompt: Option<BashPrompt>,
+    prompt: BashPrompt,
     rename: String,
     theme: Theme,
     catalog: Catalog,
@@ -90,10 +90,7 @@ struct Mux {
 
 impl Mux {
     fn spawn(&mut self, area: Rect) -> io::Result<PaneId> {
-        let mut command = self
-            .prompt
-            .as_ref()
-            .map_or_else(crate::shell_command, BashPrompt::command);
+        let mut command = self.prompt.command();
         command.env("TERM", "xterm-256color");
         let (child, master) = terminal::spawn(command, &self.settings, &pty_size(area))?;
         let (rows, cols) = dimensions(area);
